@@ -1,0 +1,43 @@
+menu "SkateSense recorder"
+
+    config RECORDER_AUTO_SKIP_S
+        int "Auto-skip a pending capture after (s), 0 = never"
+        range 0 3600
+        default 60
+        help
+            A capture waiting for a label is discarded after this many
+            seconds, so a forgotten capture does not block new triggers.
+            Set 0 to wait for a label (or Skip) indefinitely.
+
+    config RECORDER_MAX_SAMPLES
+        int "Maximum number of samples in the dataset index"
+        range 100 20000
+        default 4000
+        help
+            Upper bound for the PSRAM index (about 120 B per sample). The
+            real limit is usually the LittleFS partition (~8.3 KB per sample).
+
+    comment "Label seeds: used only on first boot (or Settings -> Labels -> Reset). Edit the lists in the web app."
+
+    config RECORDER_DEFAULT_TRICKS
+        string "Initial tricks (comma-separated)"
+        default "ollie,kickflip,pop_shove_it,varial_kickflip,impossible,no_trick"
+        help
+            The Edge Impulse classes. Keep a "no_trick" class for hard
+            pushes, board kicks, step-offs etc., so the model learns not to
+            call every sudden movement a trick. Names: [a-z0-9_], max 23
+            chars.
+
+    config RECORDER_DEFAULT_QUALITIES
+        string "Initial landing qualities (comma-separated)"
+        default "clean,sketchy,fail,bail"
+
+    config RECORDER_DEFAULT_STANCES
+        string "Initial stances (comma-separated)"
+        default "regular,fakie,switch,nollie"
+
+    config RECORDER_DEFAULT_OBSTACLES
+        string "Initial obstacles (comma-separated)"
+        default "flat,curb,stairs,ramp"
+
+endmenu
