@@ -118,7 +118,7 @@ def info_msg():
             "fs_used": state["fs_used"], "file_bytes": state["file_bytes"],
             "imu": {"present": True, "who_am_i": "0x68", "samples": 1, "fifo_overflows": 0, "i2c_errors": 0,
                     "triggers": capture_seq, "triggers_ignored": 0, "captures": capture_seq, "capture_drops": 0,
-                    "live_drops": 0, "pins": "SDA 14, SCL 12, INT 4"},
+                    "live_drops": 0, "pins": "SDA 14, SCL 25, INT 4"},
             "calib": {"valid": True, "mount": "+Z", "acc_off": [12, -30, 41], "gyro_off": [-20, 7, 3]},
             "thr": state["thr"]}
 

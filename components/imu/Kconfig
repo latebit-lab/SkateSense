@@ -1,7 +1,7 @@
 menu "SkateSense IMU (MPU6050)"
 
     comment "Classic ESP32 / WROVER: do NOT use GPIO6-11 (SPI flash) or GPIO16-17 (PSRAM)."
-    comment "GPIO12 (default SCL) is a strapping pin: see the SCL help before wiring."
+    comment "Avoid strapping pins 0, 2, 5, 12, 15 for SDA/SCL (breakout pull-ups change the boot mode)."
 
     config IMU_I2C_PORT
         int "I2C port number"
@@ -20,17 +20,11 @@ menu "SkateSense IMU (MPU6050)"
     config IMU_I2C_SCL_GPIO
         int "MPU6050 SCL GPIO"
         range 0 39
-        default 12
+        default 25
         help
-            GPIO connected to the MPU6050 SCL pin.
-
-            WARNING (GPIO12 = MTDI strapping pin): if it is high at reset,
-            the ESP32 powers the flash/PSRAM at 1.8 V and an ESP32-WROVER
-            (3.3 V flash) fails to boot. MPU6050 breakouts pull SCL up to
-            VCC. Either fix the flash voltage once with
-            `espefuse.py --port PORT set_flash_voltage 3.3V` (irreversible,
-            correct for WROVER), remove the breakout's SCL pull-up, or use
-            another pin (e.g. 22).
+            GPIO connected to the MPU6050 SCL pin. Do not use GPIO12: it is
+            the flash-voltage strapping pin, and the breakout's pull-up would
+            select 1.8 V at reset, so the WROVER (3.3 V flash) fails to boot.
 
     config IMU_INT_GPIO
         int "MPU6050 INT (data-ready) GPIO"
