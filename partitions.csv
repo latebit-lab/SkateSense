@@ -1,0 +1,11 @@
+# SkateSense partition table - 4 MB flash (ESP32-WROVER).
+# Two OTA app slots (the reused server component keeps its /api/OTA/update
+# endpoint) and everything else for the LittleFS dataset partition.
+# Slot size is re-checked against the real build: see README "Flash layout".
+#
+# Name,   Type, SubType,  Offset,   Size
+nvs,      data, nvs,      0x9000,   0x5000
+otadata,  data, ota,      0xe000,   0x2000
+ota_0,    app,  ota_0,    0x10000,  0x180000
+ota_1,    app,  ota_1,    0x190000, 0x180000
+storage,  data, littlefs, 0x310000, 0xf0000

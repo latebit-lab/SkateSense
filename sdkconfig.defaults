@@ -1,0 +1,31 @@
+# SkateSense - default project configuration overrides.
+# These survive `idf.py set-target` / a fresh sdkconfig regeneration.
+#
+# Target hardware: classic ESP32 on an ESP32-WROVER module
+# (4 MB SPI flash, 4 MB quad PSRAM). Note: on WROVER, GPIO16/17 are wired to
+# the PSRAM and GPIO6-11 to the SPI flash - never use them for the MPU6050.
+CONFIG_IDF_TARGET="esp32"
+
+# PSRAM: captures (capture_t, ~6 KB each), the dataset index and the
+# export/JSON scratch buffers live in external RAM.
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_USE_MALLOC=y
+# Let Wi-Fi/lwIP buffers go to PSRAM too: classic ESP32 internal DRAM is
+# small and the HTTP server + WebSocket + LittleFS all need some of it.
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+
+# 4 MB flash, custom partition table (2 OTA slots + LittleFS, see partitions.csv)
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+
+# Smaller binary -> smaller OTA slots -> more LittleFS space for the dataset.
+CONFIG_COMPILER_OPTIMIZATION_SIZE=y
+
+# HTTP server: WebSocket support for the skate API (/ws); mobile browsers
+# send large headers (cookies, user agent), the 512 B default is too small.
+CONFIG_HTTPD_WS_SUPPORT=y
+CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
+CONFIG_HTTPD_MAX_URI_LEN=512
