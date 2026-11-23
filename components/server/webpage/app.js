@@ -178,6 +178,9 @@ function onHello(m) {
     $("thrAcc").min = tl.acc[0];   $("thrAcc").max = tl.acc[1];
   }
   $("riderInput").maxLength = m.rider_max || 31;
+  // Tab data requested before the socket was open (page load, reconnect).
+  if (activeTab() === "settings") send({ cmd: "get_info" });
+  if (activeTab() === "dataset") send({ cmd: "get_samples" });
 }
 
 function fillSelect(sel, names, preferred) {
@@ -435,14 +438,14 @@ function onLive(rows) {
   app.liveDirty = true;
 }
 
-function frame() {
+// Live frames arrive ~5x per second, so a 10 Hz redraw is plenty (and,
+// unlike requestAnimationFrame, also runs in headless test browsers).
+setInterval(() => {
   if (app.liveDirty && activeTab() === "record" && !document.hidden) {
     drawChart($("liveChart"), app.live, { points: LIVE_POINTS });
     app.liveDirty = false;
   }
-  requestAnimationFrame(frame);
-}
-requestAnimationFrame(frame);
+}, 100);
 
 /**
  * Two stacked panels: acceleration (g) on top, angular rate (dps) below,
@@ -554,9 +557,9 @@ function onSamples(m) {
 function fmtTime(ms) {
   if (!ms || ms < 1e12) return "-";   // no browser clock at session start
   const d = new Date(ms);
-  const today = new Date().toDateString() === d.toDateString();
-  return today ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
-               : d.toLocaleString([], { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+  const p = n => String(n).padStart(2, "0");
+  const hm = `${p(d.getHours())}:${p(d.getMinutes())}`;
+  return new Date().toDateString() === d.toDateString() ? hm : `${p(d.getDate())}.${p(d.getMonth() + 1)} ${hm}`;
 }
 
 function renderSamples() {

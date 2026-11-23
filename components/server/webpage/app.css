@@ -125,7 +125,9 @@ th { color: var(--muted); font-weight: 600; }
 td.num, th.num { text-align: right; }
 tr.current td { background: #002a30; }
 td.zero { color: #555; }
-table.list td:last-child { text-align: right; }
+table.list th, table.list td { padding: 6px 4px; }
+table.list td:last-child { text-align: right; width: 1%; }
+table.list td:nth-child(4) { max-width: 70px; overflow: hidden; text-overflow: ellipsis; }
 .del { background: none; border: 2px solid #555; color: var(--err); border-radius: 8px; font: inherit; font-weight: 800; min-width: 44px; min-height: 40px; }
 
 /* Dataset stats */
@@ -138,7 +140,7 @@ table.list td:last-child { text-align: right; }
 
 /* Labels editor */
 .label-cat { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 10px; }
-.label-cat h3 { margin: 0 0 6px; font-size: 16px; text-transform: capitalize; }
+.label-cat h3 { margin: 0 0 6px; font-size: 16px; }
 .label-row { display: flex; align-items: center; gap: 6px; padding: 4px 0; }
 .label-row span { flex: 1; font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
 .label-row button { min-width: 44px; min-height: 40px; background: #222; color: var(--text); border: 1px solid #555; border-radius: 8px; font: inherit; }
