@@ -269,7 +269,9 @@ The export turns the records back into the JSON document above.
   (otherwise export + *Clear all*).
 - At boot every record is verified (CRC32). A damaged record is skipped, the scan resynchronises on
   the next valid record after corrupt bytes, and a torn tail (power lost mid-write) is cut off.
-- Sample ids are never reused (counter in NVS, cross-checked against the file at boot).
+- Sample ids are not reused while the dataset exists (counter in NVS, cross-checked against the file
+  at boot). **Clear all resets the counter to 1**, so the next export again produces `ollie.1.csv`, ...:
+  upload each export to Edge Impulse separately (or rename/prefix the files) so names do not collide.
 - Firmware 0.1.0 stored base64 text in `/data/dataset.jsonl`. It is converted automatically at the
   first boot of a newer firmware (the old file is deleted only after a complete conversion; if the
   partition is too full for the copy, recording stays disabled and the old file is kept).

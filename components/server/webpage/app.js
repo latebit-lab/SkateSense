@@ -716,7 +716,7 @@ $("dsTable").addEventListener("click", ev => {
 $("btnCompact").addEventListener("click", () => send({ cmd: "compact" }));
 $("btnClear").addEventListener("click", () => {
   const n = app.state ? app.state.total : 0;
-  if (!confirm(`Delete ALL ${n} samples from the device? Export first!`)) return;
+  if (!confirm(`Delete ALL ${n} samples from the device and restart ids at 1? Export first!`)) return;
   if (prompt('Type "delete" to confirm') !== "delete") return;
   send({ cmd: "clear_all" });
 });

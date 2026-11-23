@@ -1040,12 +1040,14 @@ static void cmd_clear_all(void)
 	s_count = 0;
 	s_st.file_bytes = 0;
 	s_st.tombstones = 0;
+	s_st.next_id = 1;			// the sample counter starts over with an empty dataset
 	s_st.dataset_rev++;
 	update_totals_locked();
 	unlock();
+	save_next_id();
 	s_events |= REC_EVT_DATASET;
 	refresh_fs_info();
-	notice(REC_NOTICE_WARN, "Dataset cleared (%u samples removed, ids continue)", (unsigned)removed);
+	notice(REC_NOTICE_WARN, "Dataset cleared (%u samples removed), ids restart at 1", (unsigned)removed);
 }
 
 /** After a trick was removed (or the list reset), move the session off it. */

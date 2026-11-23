@@ -187,8 +187,8 @@ def handle_cmd(m):
         notice("Calibrated: mount +Z")
     elif cmd == "clear_all":
         samples.clear()
-        state.update(total=0, last_id=0, rev=state["rev"] + 1, file_bytes=0, fs_used=8192)
-        notice("Dataset cleared", "warn")
+        state.update(total=0, last_id=0, next_id=1, unsaved=0, rev=state["rev"] + 1, file_bytes=0, fs_used=8192)
+        notice("Dataset cleared, ids restart at 1", "warn")
     elif cmd and cmd.startswith("label_"):
         cat, name = m.get("cat"), m.get("name")
         lst = LABELS[cat]

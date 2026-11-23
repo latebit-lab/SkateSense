@@ -27,7 +27,8 @@
  *  - any other record gets a tombstone record appended, and the file is
  *    compacted (rewritten without dead records) on the next boot or with
  *    the "compact" command, if there is room for the copy.
- * Sample ids are never reused (the counter lives in NVS).
+ * Sample ids are not reused while the dataset exists (the counter lives in
+ * NVS); "clear all" resets it to 1.
  *
  * The read API below is thread-safe (one mutex around the shared state)
  * and never blocks on flash I/O.
