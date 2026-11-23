@@ -113,7 +113,8 @@ main {
 .row-between { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .row-between h2 { margin-bottom: 0; }
 .row-between + * { margin-top: 10px; }
-.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+/* minmax(0, 1fr): columns may shrink below their content instead of overflowing */
+.grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 
 /* Layout wrappers: on phones the columns simply stack (DOM order). */
 .cols, .col { display: block; }
@@ -228,6 +229,19 @@ input[type="file"]::file-selector-button {
 /* --- Label panel --- */
 .label-panel { border: 2px solid var(--warn); }
 .quality-buttons .btn { min-height: 72px; font-size: 1.3rem; font-weight: 600; }
+/* Long custom names are cut with an ellipsis instead of widening the button */
+.quality-buttons .btn, #btnSkip, #btnUndoPanel {
+  position: relative;
+  padding-left: 10px;
+  padding-right: 10px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: block;
+  line-height: 1.3;
+}
+.quality-buttons .btn { line-height: 48px; }
+#btnSkip, #btnUndoPanel { line-height: 28px; }
 .q-clean   { background-color: var(--ok) !important; }
 .q-sketchy { background-color: var(--warn) !important; }
 .q-fail    { background-color: var(--orange) !important; }
@@ -415,8 +429,6 @@ dl.info dd { word-break: break-word; }
 
   canvas.live { height: 340px; }
   canvas.preview { height: 220px; }
-  .quality-buttons { grid-template-columns: repeat(4, 1fr); }
-  .quality-buttons .btn { min-height: 64px; }
 
   .wide { display: table-cell; }
   table.list td:nth-child(4) { max-width: 160px; }
@@ -424,19 +436,31 @@ dl.info dd { word-break: break-word; }
   .toast { left: auto; right: 32px; max-width: 420px; }
 }
 
+/* Wide windows: all quality buttons in one row (2x2 below 1200 px, where
+ * the left column is too narrow for four full labels). */
+@media (min-width: 1200px) {
+  .quality-buttons { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .quality-buttons .btn { min-height: 64px; line-height: 40px; font-size: 1.15rem; }
+}
+
 /* Key hints only when there is a keyboard-and-mouse style device */
 @media (min-width: 1000px) and (hover: hover) {
+  /* Small badge in the button's top-right corner: takes no width from the label */
   .kbd {
-    display: inline-block;
-    margin-left: 10px;
-    padding: 0 7px;
-    min-width: 22px;
-    border-radius: 6px;
-    border: 1px solid rgba(255,255,255,0.5);
-    font-size: 0.75em;
-    line-height: 1.6;
+    display: block;
+    position: absolute;
+    top: 5px;
+    right: 6px;
+    padding: 0 5px;
+    min-width: 18px;
+    border-radius: 5px;
+    border: 1px solid rgba(255,255,255,0.45);
+    font-size: 0.7rem;
+    font-weight: 500;
+    line-height: 1.5;
+    text-align: center;
     text-shadow: none;
-    opacity: 0.85;
+    opacity: 0.8;
   }
 }
 
