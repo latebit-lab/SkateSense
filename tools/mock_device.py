@@ -34,16 +34,17 @@ ACC_LSB, GYR_LSB = 2048, 16.4
 LABELS = {
     "trick": ["ollie", "kickflip", "pop_shove_it", "varial_kickflip", "impossible", "no_trick"],
     "quality": ["clean", "sketchy", "fail", "bail"],
+    "obstacle": ["flat"],
 }
 
 state = {
-    "state": "IDLE", "session": False, "rider": "", "trick": "ollie",
+    "state": "IDLE", "session": False, "rider": "", "trick": "ollie", "obstacle": "flat",
     "pending": None, "calibrating": False, "storage_ok": True, "total": 0, "last_id": 0, "next_id": 1,
     "rev": 0, "dead": 0, "file_bytes": 0, "fs_total": 1769472, "fs_used": 8192,
     "thr": {"gyro_dps": 500, "acc_g": 4.0, "hold_ms": 20}, "imu": {"ok": True, "samples": 0},
     "notice": {"seq": 0, "level": "info", "msg": ""},
 }
-samples = []          # [id, trick, quality, rider, t_unix_ms, peak_gyro, peak_acc]
+samples = []          # [id, trick, quality, rider, t_unix_ms, peak_gyro, peak_acc, obstacle]
 capture = None        # list of [6] rows (full 500)
 capture_seq = 0
 clients = set()
@@ -128,7 +129,7 @@ def handle_cmd(m):
     global capture
     cmd = m.get("cmd")
     if cmd == "session_start":
-        state.update(session=True, rider=m["rider"], trick=m["trick"])
+        state.update(session=True, rider=m["rider"], trick=m["trick"], obstacle=m.get("obstacle", LABELS["obstacle"][0]))
         if state["state"] == "IDLE":
             state["state"] = "ARMED"
         notice(f"Session started: {m['rider']}")
@@ -141,7 +142,7 @@ def handle_cmd(m):
     elif cmd == "label" and state["pending"]:
         sid = state["next_id"]
         samples.append([sid, state["trick"], m["quality"], state["rider"], int(time.time() * 1000),
-                        state["pending"]["peak_gyro"], state["pending"]["peak_acc"]])
+                        state["pending"]["peak_gyro"], state["pending"]["peak_acc"], state["obstacle"]])
         state.update(next_id=sid + 1, last_id=sid, total=len(samples), rev=state["rev"] + 1,
                      state="ARMED", pending=None, file_bytes=state["file_bytes"] + 8350,
                      fs_used=state["fs_used"] + 8350)
@@ -172,11 +173,8 @@ def handle_cmd(m):
             lst.append(name)
         elif cmd == "label_remove" and name in lst and len(lst) > 1:
             lst.remove(name)
-        elif cmd == "label_move" and name in lst:
-            i = lst.index(name)
-            j = i + (m.get("dir", 1))
-            if 0 <= j < len(lst):
-                lst[i], lst[j] = lst[j], lst[i]
+        elif cmd == "label_reorder" and sorted(m.get("names", [])) == sorted(lst):
+            lst[:] = m["names"]
         notice(f"{cmd} {cat} {name or ''}")
         return "labels"
     elif cmd == "get_samples":
@@ -274,9 +272,10 @@ async def main():
     ap.add_argument("--pending", action="store_true", help="start with a session and a capture waiting for a label")
     args = ap.parse_args()
     if args.pending:
-        state.update(session=True, rider="Ann", trick="kickflip")
+        LABELS["obstacle"] += ["pyramid", "quarter"]
+        state.update(session=True, rider="Ann", trick="kickflip", obstacle="pyramid")
         samples.extend([[i, LABELS["trick"][i % 6], LABELS["quality"][i % 4], "Ann", int(time.time() * 1000) - i * 60000,
-                         700, 4.2] for i in range(1, 13)])
+                         700, 4.2, LABELS["obstacle"][i % 3]] for i in range(1, 13)])
         state.update(total=len(samples), last_id=12, next_id=13, rev=1, file_bytes=12 * 8350, fs_used=12 * 8350 + 8192)
         make_capture()
     async with websockets.serve(ws_handler, "0.0.0.0", args.port, process_request=process_request):

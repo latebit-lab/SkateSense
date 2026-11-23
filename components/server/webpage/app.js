@@ -52,7 +52,7 @@ const LS = {
 
 const app = {
   hello: null,           // firmware constants
-  labels: { trick: [], quality: [] },
+  labels: { trick: [], quality: [], obstacle: [] },
   state: null,           // last "state" message
   previewSeq: 0,         // seq of the capture currently shown in the label panel
   noticeSeq: null,
@@ -195,6 +195,7 @@ function setLabels(labels) {
   const s = app.state;
   const session = s && s.session;
   fillSelect($("trickSelect"), labels.trick, session ? s.trick : LS.get("trick", $("trickSelect").value));
+  fillSelect($("obstacleSelect"), labels.obstacle || [], session ? s.obstacle : LS.get("obstacle", $("obstacleSelect").value));
   renderQualityButtons();
   renderLabelsEditor();
   renderDatasetFilter();
@@ -226,21 +227,27 @@ function toLabelName(s) {
     .slice(0, max);
 }
 
+const LABEL_CATS = [
+  { cat: "trick", title: "Tricks (Edge Impulse classes)" },
+  { cat: "quality", title: "Landing qualities" },
+  { cat: "obstacle", title: "Obstacles" },
+];
+
 function renderLabelsEditor() {
-  const cats = ["trick", "quality"];
-  $("labelsEditor").innerHTML = cats.map(cat => {
+  if (drag.active) { drag.renderPending = true; return; }   // never rebuild under the finger
+  $("labelsEditor").innerHTML = LABEL_CATS.map(({ cat, title }) => {
     const names = app.labels[cat] || [];
-    const rows = names.map((n, i) => `
-      <div class="label-row">
-        <span>${esc(pretty(n))} <small class="muted">${esc(n)}</small></span>
-        <button data-op="move" data-cat="${cat}" data-name="${esc(n)}" data-dir="-1" ${i === 0 ? "disabled" : ""} aria-label="Move up">&uarr;</button>
-        <button data-op="move" data-cat="${cat}" data-name="${esc(n)}" data-dir="1" ${i === names.length - 1 ? "disabled" : ""} aria-label="Move down">&darr;</button>
-        <button class="rm" data-op="remove" data-cat="${cat}" data-name="${esc(n)}" ${names.length <= 1 ? "disabled" : ""} aria-label="Remove">&times;</button>
+    const tiles = names.map(n => `
+      <div class="tile" data-name="${esc(n)}" title="${esc(n)}">
+        <span class="tile-grip" aria-hidden="true">&#x2807;</span>
+        <span class="tile-name">${esc(pretty(n))}</span>
+        <button class="tile-rm" data-op="remove" data-cat="${cat}" data-name="${esc(n)}"
+                ${names.length <= 1 ? "disabled" : ""} aria-label="Remove ${esc(n)}">&times;</button>
       </div>`).join("");
     return `
       <div class="label-cat">
-        <h3>${cat === "trick" ? "Tricks (Edge Impulse classes)" : "Landing qualities"}</h3>
-        ${rows}
+        <h3>${title}</h3>
+        <div class="tiles" data-cat="${cat}">${tiles}</div>
         <div class="label-add">
           <input type="text" placeholder="New ${cat}" data-add-input="${cat}" autocomplete="off" autocapitalize="none">
           <button class="btn small" data-op="add" data-cat="${cat}" data-needs-ws>Add</button>
@@ -261,12 +268,83 @@ $("labelsEditor").addEventListener("click", ev => {
     if (send({ cmd: "label_add", cat, name: n })) input.value = "";
   } else if (op === "remove") {
     if (confirm(`Remove ${cat} "${pretty(name)}"? Samples already recorded keep it.`)) send({ cmd: "label_remove", cat, name });
-  } else if (op === "move") {
-    send({ cmd: "label_move", cat, name, dir: Number(b.dataset.dir) });
   } else if (op === "reset") {
     if (confirm(`Reset the ${cat} list to the firmware defaults?`)) send({ cmd: "label_reset", cat });
   }
 });
+
+// ---- Reordering label tiles by drag & drop --------------------------------
+// Pointer Events cover mouse and touch with one code path (HTML5 drag & drop
+// does not work on phones). Mouse: press and move. Touch: hold ~300 ms, then
+// move; moving the finger earlier scrolls the page as usual. The tiles are
+// re-ordered live in the DOM; on release the new order is sent once.
+
+const drag = { tile: null, list: null, pointerId: null, startX: 0, startY: 0, timer: null,
+               active: false, before: "", renderPending: false };
+
+const tileOrder = list => [...list.querySelectorAll(".tile")].map(t => t.dataset.name);
+
+$("labelsEditor").addEventListener("pointerdown", ev => {
+  const tile = ev.target.closest(".tile");
+  if (!tile || ev.target.closest("button") || (ev.pointerType === "mouse" && ev.button !== 0)) return;
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  cancelDrag();
+  Object.assign(drag, { tile, list: tile.parentElement, pointerId: ev.pointerId,
+                        startX: ev.clientX, startY: ev.clientY, before: tileOrder(tile.parentElement).join(",") });
+  if (ev.pointerType !== "mouse") drag.timer = setTimeout(startDrag, 300);
+});
+
+function startDrag() {
+  clearTimeout(drag.timer);
+  if (!drag.tile) return;
+  drag.active = true;
+  drag.tile.classList.add("dragging");
+  drag.list.classList.add("sorting");
+  try { drag.tile.setPointerCapture(drag.pointerId); } catch (e) { /* pointer already gone */ }
+  if (navigator.vibrate) navigator.vibrate(25);
+}
+
+function cancelDrag() {
+  clearTimeout(drag.timer);
+  if (drag.tile) drag.tile.classList.remove("dragging");
+  if (drag.list) drag.list.classList.remove("sorting");
+  const rerender = drag.renderPending;
+  Object.assign(drag, { tile: null, list: null, pointerId: null, active: false, renderPending: false });
+  if (rerender) renderLabelsEditor();
+}
+
+document.addEventListener("pointermove", ev => {
+  if (!drag.tile || ev.pointerId !== drag.pointerId) return;
+  if (!drag.active) {
+    const moved = Math.hypot(ev.clientX - drag.startX, ev.clientY - drag.startY);
+    if (ev.pointerType === "mouse") { if (moved > 5) startDrag(); else return; }
+    else { if (moved > 10) cancelDrag(); return; }   // moved before the hold: it is a scroll
+  }
+  const el = document.elementFromPoint(ev.clientX, ev.clientY);
+  const over = el && el.closest(".tile");
+  if (!over || over === drag.tile || over.parentElement !== drag.list) return;
+  const tiles = [...drag.list.children];
+  if (tiles.indexOf(over) > tiles.indexOf(drag.tile)) over.after(drag.tile); else over.before(drag.tile);
+});
+
+document.addEventListener("pointerup", ev => {
+  if (!drag.tile || ev.pointerId !== drag.pointerId) return;
+  if (drag.active) {
+    const cat = drag.list.dataset.cat;
+    const names = tileOrder(drag.list);
+    if (names.join(",") !== drag.before) {
+      app.labels[cat] = names;            // show the new order right away
+      send({ cmd: "label_reorder", cat, names });
+    }
+  }
+  cancelDrag();
+});
+document.addEventListener("pointercancel", ev => { if (ev.pointerId === drag.pointerId) cancelDrag(); });
+
+// While dragging on a touch screen, the finger must not scroll the page.
+document.addEventListener("touchmove", ev => { if (drag.active) ev.preventDefault(); }, { passive: false });
+// No long-press context menu / text selection on tiles.
+$("labelsEditor").addEventListener("contextmenu", ev => { if (ev.target.closest(".tile")) ev.preventDefault(); });
 
 $("labelsEditor").addEventListener("keydown", ev => {
   if (ev.key === "Enter" && ev.target.dataset.addInput) {
@@ -283,13 +361,14 @@ $("riderInput").value = LS.get("rider", "");
 function sessionMeta() {
   return {
     rider: $("riderInput").value.trim(),
+    obstacle: $("obstacleSelect").value,
     trick: $("trickSelect").value,
   };
 }
 
 function rememberMeta() {
   const m = sessionMeta();
-  LS.set("rider", m.rider); LS.set("trick", m.trick);
+  LS.set("rider", m.rider); LS.set("obstacle", m.obstacle); LS.set("trick", m.trick);
 }
 
 $("btnSession").addEventListener("click", () => {
@@ -305,13 +384,15 @@ $("btnSession").addEventListener("click", () => {
   send(Object.assign({ cmd: "session_start", unix_ms: Date.now() }, m));
 });
 
-// Renaming the rider during a session updates the session (same command).
-$("riderInput").addEventListener("change", () => {
-  rememberMeta();
-  if (app.state && app.state.session && sessionMeta().rider) {
-    send(Object.assign({ cmd: "session_start", unix_ms: Date.now() }, sessionMeta()));
-  }
-});
+// Changing the rider or obstacle during a session updates the session (same command).
+for (const id of ["riderInput", "obstacleSelect"]) {
+  $(id).addEventListener("change", () => {
+    rememberMeta();
+    if (app.state && app.state.session && sessionMeta().rider) {
+      send(Object.assign({ cmd: "session_start", unix_ms: Date.now() }, sessionMeta()));
+    }
+  });
+}
 
 $("trickSelect").addEventListener("change", () => {
   rememberMeta();
@@ -357,6 +438,7 @@ function onState(s) {
   // (another phone may have changed them).
   if (s.session) {
     if (document.activeElement !== $("trickSelect")) $("trickSelect").value = s.trick;
+    if (document.activeElement !== $("obstacleSelect") && s.obstacle) $("obstacleSelect").value = s.obstacle;
     if (document.activeElement !== $("riderInput") && s.rider) $("riderInput").value = s.rider;
   }
 
@@ -569,7 +651,7 @@ function renderDatasetFilter() {
 
 function onSamples(m) {
   app.samplesRev = m.rev;
-  app.samples = m.items;   // [id, trick, quality, rider, t_unix_ms, peak_gyro, peak_acc]
+  app.samples = m.items;   // [id, trick, quality, rider, t_unix_ms, peak_gyro, peak_acc, obstacle]
   renderDatasetFilter();
   renderSamples();
 }
@@ -582,12 +664,19 @@ function fmtTime(ms) {
   return new Date().toDateString() === d.toDateString() ? hm : `${p(d.getDate())}.${p(d.getMonth() + 1)} ${hm}`;
 }
 
+/** Small obstacle hint next to the trick, only once more than one obstacle is in use. */
+function obstacleNote(o) {
+  const obs = app.labels.obstacle || [];
+  if (!o || (obs.length <= 1 && obs.includes(o))) return "";
+  return `<small class="obstacle-note">${esc(pretty(o))}</small>`;
+}
+
 function renderSamples() {
   const f = $("dsFilter").value;
   const rows = app.samples.filter(it => !f || it[1] === f).slice().reverse();
   $("dsTable").querySelector("tbody").innerHTML = rows.length ? rows.map(it => `
     <tr>
-      <td>${it[0]}</td><td>${esc(pretty(it[1]))}</td><td>${esc(pretty(it[2]))}</td>
+      <td>${it[0]}</td><td>${esc(pretty(it[1]))}${obstacleNote(it[7])}</td><td>${esc(pretty(it[2]))}</td>
       <td>${esc(it[3])}</td><td>${fmtTime(it[4])}</td>
       <td class="num wide">${Math.round(it[5])} dps</td><td class="num wide">${Number(it[6]).toFixed(1)} g</td>
       <td><button class="del" data-del="${it[0]}" aria-label="Delete sample ${it[0]}">&times;</button></td>

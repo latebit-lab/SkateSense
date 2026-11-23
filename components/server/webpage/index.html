@@ -58,6 +58,8 @@
         <h2>Session</h2>
         <label for="riderInput">Rider</label>
         <input type="text" id="riderInput" maxlength="31" autocomplete="off" placeholder="Name">
+        <label for="obstacleSelect">Obstacle</label>
+        <select id="obstacleSelect"></select>
         <button id="btnSession" class="btn primary big">Start session</button>
       </div>
       </div><!-- /col -->
@@ -153,7 +155,7 @@
 
       <div class="card">
         <h2>Labels</h2>
-        <p class="hint">Add your own tricks and qualities. Names: lowercase letters, digits and <code>_</code>. Removing a label does not change samples already recorded with it.</p>
+        <p class="hint">Add your own tricks, qualities and obstacles (pyramid, quarter, ...). Names: lowercase letters, digits and <code>_</code>. <b>Drag the tiles</b> to change the order (on a phone: hold a tile, then drag); it is the order of the trick list and of the quality buttons (keys 1&ndash;4). Removing a label does not change samples already recorded with it.</p>
         <div id="labelsEditor"></div>
       </div>
 

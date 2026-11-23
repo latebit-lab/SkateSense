@@ -10,8 +10,8 @@ Edge Impulse CSV files, one per sample:
 
 timestamp is in ms from the start of the window (200 Hz -> 5 ms steps),
 acceleration in m/s^2 and angular rate in deg/s. The Edge Impulse class is
-the trick (taken from the file name); landing quality, rider etc. stay
-metadata and are written to:
+the trick (taken from the file name); landing quality, obstacle, rider etc.
+stay metadata and are written to:
 
     <out>/samples.csv    one row per exported sample (for your own analysis)
     <out>/info.labels    Edge Impulse uploader manifest (label + metadata)
@@ -20,6 +20,7 @@ Usage:
     python3 tools/export_to_edge_impulse.py skatesense-dataset.json
     python3 tools/export_to_edge_impulse.py dataset.json --qualities clean,sketchy,fail,bail --out ei_all
     python3 tools/export_to_edge_impulse.py dataset.json --tricks ollie,kickflip,no_trick
+    python3 tools/export_to_edge_impulse.py dataset.json --obstacles flat
 
 Standard library only (Python 3.8+).
 """
@@ -32,6 +33,8 @@ from collections import Counter
 from pathlib import Path
 
 EXPECTED_AXES = ["accX", "accY", "accZ", "gyrX", "gyrY", "gyrZ"]
+# Samples recorded before the firmware stored obstacles were all on flat ground.
+LEGACY_OBSTACLE = "flat"
 
 
 def parse_list(value):
@@ -44,6 +47,7 @@ def main(argv=None):
     ap.add_argument("--qualities", default="clean,sketchy",
                     help="comma-separated landing qualities to export (default: clean,sketchy)")
     ap.add_argument("--tricks", default="", help="only these tricks (comma-separated; default: all)")
+    ap.add_argument("--obstacles", default="", help="only these obstacles (comma-separated; default: all)")
     ap.add_argument("--out", type=Path, default=Path("ei_csv"), help="output directory (default: ei_csv)")
     args = ap.parse_args(argv)
 
@@ -63,6 +67,7 @@ def main(argv=None):
 
     qualities = set(parse_list(args.qualities))
     tricks = set(parse_list(args.tricks))
+    obstacles = set(parse_list(args.obstacles))
     args.out.mkdir(parents=True, exist_ok=True)
 
     written, skipped = Counter(), Counter()
@@ -70,11 +75,15 @@ def main(argv=None):
 
     for s in doc.get("samples", []):
         trick, quality, sid = s.get("trick", ""), s.get("quality", ""), s.get("id")
+        s.setdefault("obstacle", LEGACY_OBSTACLE)
         if quality not in qualities:
             skipped[f"quality={quality}"] += 1
             continue
         if tricks and trick not in tricks:
             skipped[f"trick={trick}"] += 1
+            continue
+        if obstacles and s["obstacle"] not in obstacles:
+            skipped[f"obstacle={s['obstacle']}"] += 1
             continue
         data = s.get("data") or []
         if not data or any(len(r) != 6 for r in data):
@@ -91,7 +100,7 @@ def main(argv=None):
                            + [f"{v * acc_scale:.4f}" for v in r[:3]]
                            + [f"{v * gyro_scale:.3f}" for v in r[3:]])
 
-        meta = {k: s.get(k) for k in ("id", "quality", "rider", "t_unix_ms", "trigger_index",
+        meta = {k: s.get(k) for k in ("id", "quality", "obstacle", "rider", "t_unix_ms", "trigger_index",
                                        "peak_gyro_dps", "peak_acc_g") if s.get(k) is not None}
         rows.append({"file": name, "trick": trick, **meta})
         manifest.append({
@@ -103,7 +112,7 @@ def main(argv=None):
         written[trick] += 1
 
     if rows:
-        fields = ["file", "trick", "id", "quality", "rider", "t_unix_ms", "trigger_index", "peak_gyro_dps", "peak_acc_g"]
+        fields = ["file", "trick", "id", "quality", "obstacle", "rider", "t_unix_ms", "trigger_index", "peak_gyro_dps", "peak_acc_g"]
         with (args.out / "samples.csv").open("w", newline="", encoding="utf-8") as f:
             w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
             w.writeheader()

@@ -123,7 +123,7 @@ The dataset never goes to NVS. If you need more samples per session, drop OTA
    the hotspot's connected-devices list. The SoftAP `SkateSense-Setup` / 192.168.111.1
    also keeps working as a fallback.
 3. *Settings* → **Calibrate** with the board flat on the ground, wheels down, not moving.
-4. *Record*: enter the rider name, pick the trick, **Start session**. The banner turns green: **ARMED**.
+4. *Record*: enter the rider name, pick the obstacle and the trick, **Start session**. The banner turns green: **ARMED**.
 5. Do the trick. When the trigger fires, the board keeps recording for 1.5 s, then the banner turns
    yellow (**CAPTURED**), the phone vibrates, and the label panel shows a preview of the window
    (dashed line = trigger).
@@ -147,12 +147,18 @@ Settings uses two columns. With a keyboard, on the Record tab:
 
 ### Labels
 
-*Settings → Labels* edits the trick list (the Edge Impulse classes) and the
-quality list at runtime (stored in NVS; the initial lists come from
-`RECORDER_DEFAULT_TRICKS` / `RECORDER_DEFAULT_QUALITIES` in menuconfig).
-Variants go into the trick name, e.g. `fakie_kickflip`, `nollie_ollie`.
-Names are `[a-z0-9_]`, max 23 characters. Removing a label never changes
-samples already recorded with it.
+*Settings → Labels* edits three lists at runtime (stored in NVS):
+
+- **tricks**, the Edge Impulse classes. Stance variants go into the name, e.g. `fakie_kickflip`;
+- **landing qualities** (quality buttons, keys 1-4);
+- **obstacles**: only `flat` at first; add your own (`pyramid`, `quarter`, `curb`, ...).
+  The obstacle is chosen in the Session card and stored with every sample.
+
+The labels are tiles: **drag a tile to change the order** (on a phone, hold a
+tile briefly, then drag). The order is used by the trick dropdown and the
+quality buttons. The initial lists come from `RECORDER_DEFAULT_TRICKS` /
+`_QUALITIES` / `_OBSTACLES` in menuconfig. Names are `[a-z0-9_]`, max 23
+characters. Removing a label never changes samples already recorded with it.
 
 ### Trigger thresholds
 
@@ -176,7 +182,7 @@ are missed, lower the gyro threshold first.
      "window": {"pre_samples": 200, "post_samples": 300},
      "calibration": {"offsets_applied": true, "valid": true, "mount": "+Z", ...},
      "labels": {"trick": [...], "quality": [...]},
-     "samples": [ { "id": 12, "trick": "kickflip", "quality": "clean", "rider": "Ann",
+     "samples": [ { "id": 12, "trick": "kickflip", "quality": "clean", "rider": "Ann", "obstacle": "flat",
                     "t_unix_ms": 1732380000000, "trigger_index": 200, "uptime_ms": 123456,
                     "peak_gyro_dps": 812.3, "peak_acc_g": 5.12, "trigger": "gyro", "n": 500,
                     "data": [[ax,ay,az,gx,gy,gz], ...500 rows of raw int16...] } ] }
@@ -194,6 +200,7 @@ are missed, lower the gyro threshold first.
    python3 tools/export_to_edge_impulse.py skatesense-dataset.json --qualities clean,sketchy,fail,bail --out ei_all
    ```
 
+   Filter by obstacle with `--obstacles flat` (samples recorded before obstacles existed count as `flat`).
    This writes `ei_csv/<trick>.<id>.csv` (`timestamp` in ms, `accX..accZ` in m/s², `gyrX..gyrZ` in dps),
    plus `samples.csv` (metadata table) and `info.labels` (uploader manifest with quality/rider as metadata).
 
@@ -227,7 +234,7 @@ python3 tools/mock_device.py --port 8080 --pending    # http://localhost:8080/
 `/data/dataset.jsonl`, one JSON object per line:
 
 ```
-{"id":12,"trick":"kickflip","quality":"clean","rider":"Ann","t_unix_ms":...,"trigger_index":200,
+{"id":12,"trick":"kickflip","quality":"clean","rider":"Ann","obstacle":"flat","t_unix_ms":...,"trigger_index":200,
  "uptime_ms":...,"peak_gyro_dps":812.3,"peak_acc_g":5.12,"trigger":"gyro","n":500,"data_b64":"<6000 bytes>"}
 ```
 
@@ -244,7 +251,7 @@ as JSON arrays; flash is the scarce resource). The export expands it.
 ## WebSocket protocol
 
 See [`components/server/skate_api.h`](components/server/skate_api.h). Browser → device:
-`{"cmd":"session_start","rider":"Ann","trick":"ollie","unix_ms":...}`, `label {quality}`, `skip`,
-`undo`, `delete {id}`, `select_trick`, `set_thresholds`, `calibrate`, `label_add/remove/move/reset`, …
+`{"cmd":"session_start","rider":"Ann","trick":"ollie","obstacle":"flat","unix_ms":...}`, `label {quality}`, `skip`,
+`undo`, `delete {id}`, `select_trick`, `set_thresholds`, `calibrate`, `label_add/remove/reorder/reset`, …
 Device → browser: `hello`, `state` (every change + 2 s heartbeat), `live`, `capture`, `samples`,
 `info`, `labels`, `error`.

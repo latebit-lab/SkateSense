@@ -272,6 +272,8 @@ td.zero { color: #666; }
 table.list th, table.list td { padding: 6px 4px; }
 table.list td:last-child { text-align: right; width: 1%; }
 table.list td:nth-child(4) { max-width: 70px; overflow: hidden; text-overflow: ellipsis; }
+/* Obstacle on its own small line under the trick, so the row does not widen */
+.obstacle-note { display: block; color: var(--muted); font-size: 0.8rem; line-height: 1.2; }
 .del {
   background: var(--panel);
   border: 1px solid #555;
@@ -301,20 +303,49 @@ table.list td:nth-child(4) { max-width: 70px; overflow: hidden; text-overflow: e
 
 /* --- Labels editor --- */
 .label-cat { border-top: 1px solid var(--border); padding-top: 12px; margin-top: 12px; }
-.label-row { display: flex; align-items: center; gap: 6px; padding: 4px 0; }
-.label-row span { flex: 1; font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
-.label-row button {
-  min-width: 44px;
-  min-height: 40px;
+.tiles { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 12px; }
+.tile {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 4px 4px 4px 10px;
   background: var(--panel);
-  color: var(--text);
   border: 1px solid #555;
-  border-radius: 10px;
+  border-radius: 12px;
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;		/* no long-press menu on iOS */
+  box-shadow: inset 2px 2px 5px rgba(255,255,255,0.08), inset -2px -2px 5px rgba(0,0,0,0.5);
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+.tile-grip { color: var(--muted); font-size: 1.1rem; line-height: 1; }
+.tile-name { font-weight: 500; white-space: nowrap; }
+.tile-rm {
+  min-width: 34px;
+  min-height: 34px;
+  background: none;
+  border: 0;
+  border-radius: 8px;
+  color: var(--err);
   font: inherit;
+  font-size: 1.3rem;
+  line-height: 1;
   cursor: pointer;
 }
-.label-row button:disabled { opacity: 0.35; }
-.label-row button.rm { color: var(--err); }
+.tile-rm:disabled { opacity: 0.3; cursor: default; }
+.tiles.sorting { touch-action: none; }
+.tiles.sorting .tile:not(.dragging) { opacity: 0.7; }
+.tile.dragging {
+  position: relative;
+  z-index: 2;
+  cursor: grabbing;
+  border-color: var(--accent);
+  background: rgba(var(--accent-rgb), 0.25);
+  transform: scale(1.07);
+  box-shadow: 0 6px 18px rgba(0,0,0,0.6), 0 0 10px rgba(var(--accent-rgb), 0.6);
+}
 .label-add { display: flex; gap: 8px; align-items: center; }
 .label-add input { flex: 1; }
 .label-add .btn { width: auto; margin: 0; min-height: 48px; }
