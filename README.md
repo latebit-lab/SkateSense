@@ -63,8 +63,8 @@ All task stack sizes, priorities and core affinities are in
 |---|---|---|
 | VCC | 3V3 | |
 | GND | GND | |
-| SDA | GPIO 21 | `IMU_I2C_SDA_GPIO` |
-| SCL | GPIO 22 | `IMU_I2C_SCL_GPIO` |
+| SDA | GPIO 14 | `IMU_I2C_SDA_GPIO` |
+| SCL | GPIO 12 (strapping pin, see below) | `IMU_I2C_SCL_GPIO` |
 | INT | GPIO 4 | `IMU_INT_GPIO` (-1 = not wired, the FIFO is then polled every 50 ms) |
 | AD0 | GND → address 0x68 (3V3 → 0x69, set `IMU_I2C_ADDRESS`) | |
 | XDA, XCL | not connected | |
@@ -72,6 +72,20 @@ All task stack sizes, priorities and core affinities are in
 Change pins with `idf.py menuconfig` → *SkateSense IMU (MPU6050)*.
 **Do not use GPIO 6-11** (SPI flash) or **GPIO 16/17** (PSRAM on WROVER); GPIO 34-39 are
 input-only (fine for INT, not for SDA/SCL). The breakout already has 4.7 k pull-ups.
+
+> **GPIO12 (SCL) is the MTDI strapping pin.** If it is high at reset, the ESP32
+> powers the flash/PSRAM at 1.8 V and the WROVER (3.3 V flash) does not boot
+> (reset loop / flash read errors). The breakout's SCL pull-up does exactly that.
+> Fix it once by burning the flash-voltage eFuse (irreversible, but the correct
+> setting for any WROVER):
+>
+> ```bash
+> espefuse.py --port /dev/ttyUSB0 set_flash_voltage 3.3V
+> ```
+>
+> Alternatives: remove the SCL pull-up resistor from the breakout (the ESP32's
+> internal pull-up is enabled after boot, but is weak for 400 kHz), or move SCL
+> to a non-strapping pin such as GPIO 22.
 
 Mount the sensor rigidly (e.g. under the deck between the trucks, or on the
 truck baseplate) and always in the same orientation; recalibrate after
