@@ -1,11 +1,17 @@
 # SkateSense partition table - 4 MB flash (ESP32-WROVER).
+#
 # Two OTA app slots (the reused server component keeps its /api/OTA/update
 # endpoint) and everything else for the LittleFS dataset partition.
-# Slot size is re-checked against the real build: see README "Flash layout".
+#
+# Slot size measured against a real build: skate-sense.bin = 0xf5e80
+# (~984 KB, idf.py build, IDF v6.1, -Os). 0x130000 (1.19 MB) leaves ~19%
+# headroom. LittleFS gets the remaining 1.56 MB: one labelled sample is
+# ~8.3 KB in dataset.jsonl, i.e. ~185 samples before export + clear.
+# Dropping OTA (one 0x130000 factory slot) would add 1.19 MB (~140 samples).
 #
 # Name,   Type, SubType,  Offset,   Size
 nvs,      data, nvs,      0x9000,   0x5000
 otadata,  data, ota,      0xe000,   0x2000
-ota_0,    app,  ota_0,    0x10000,  0x180000
-ota_1,    app,  ota_1,    0x190000, 0x180000
-storage,  data, littlefs, 0x310000, 0xf0000
+ota_0,    app,  ota_0,    0x10000,  0x130000
+ota_1,    app,  ota_1,    0x140000, 0x130000
+storage,  data, littlefs, 0x270000, 0x190000
