@@ -73,7 +73,7 @@ typedef enum {
 	REC_CMD_CLEAR_ALL,
 	REC_CMD_LABEL_ADD,			// add a name to a label category
 	REC_CMD_LABEL_REMOVE,
-	REC_CMD_LABEL_MOVE,
+	REC_CMD_LABEL_REORDER,		// new order of a whole category (drag & drop)
 	REC_CMD_LABEL_RESET,
 } rec_cmd_type_t;
 
@@ -83,6 +83,7 @@ typedef struct {
 		struct {
 			char rider[REC_RIDER_MAX];
 			label_name_t trick;
+			label_name_t obstacle;
 			int64_t browser_unix_ms;	// browser clock at session start (0 = unknown)
 		} session;						// SESSION_START
 		label_name_t name;				// SELECT_TRICK (trick), LABEL (quality)
@@ -91,8 +92,12 @@ typedef struct {
 		struct {
 			label_cat_t cat;
 			label_name_t name;
-			int direction;				// LABEL_MOVE: -1 up, +1 down
-		} label;						// LABEL_ADD / LABEL_REMOVE / LABEL_MOVE / LABEL_RESET
+			// LABEL_REORDER: heap array (PSRAM) of `count` names. Ownership
+			// passes to recorder_task once recorder_post() succeeds (the
+			// caller frees it if the post fails).
+			label_name_t *order;
+			uint8_t count;
+		} label;						// LABEL_ADD / LABEL_REMOVE / LABEL_REORDER / LABEL_RESET
 	};
 } recorder_cmd_t;
 
@@ -120,6 +125,7 @@ typedef struct {
 	bool session_active;
 	char rider[REC_RIDER_MAX];
 	label_name_t trick;
+	label_name_t obstacle;
 
 	// Pending capture
 	uint32_t pending_seq;			// capture seq, 0 if none
@@ -154,6 +160,7 @@ typedef struct {
 	char rider[REC_RIDER_MAX];
 	label_name_t trick;
 	label_name_t quality;
+	label_name_t obstacle;
 } recorder_sample_info_t;
 
 /** Per (trick, quality) sample count. */

@@ -33,4 +33,11 @@ menu "SkateSense recorder"
         string "Initial landing qualities (comma-separated)"
         default "clean,sketchy,fail,bail"
 
+    config RECORDER_DEFAULT_OBSTACLES
+        string "Initial obstacles (comma-separated)"
+        default "flat"
+        help
+            Where the trick is done, stored with every sample. Riders add
+            their own in the web app (pyramid, quarter, curb, ...).
+
 endmenu

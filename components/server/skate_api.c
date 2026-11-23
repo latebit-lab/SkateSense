@@ -33,7 +33,7 @@
 
 static const char TAG[] = "skate_api";
 
-#define WS_MAX_RX_LEN			512			// largest accepted browser message
+#define WS_MAX_RX_LEN			1536		// largest accepted browser message (label_reorder of 32 names)
 #define WS_MAX_CLIENTS			8
 #define LIVE_BATCH_SAMPLES		5			// 5 samples @ 25 Hz -> 5 frames/s
 #define LIVE_BATCH_MAX_AGE_US	250000
@@ -245,6 +245,8 @@ static void build_state(sb_t *sb)
 	sb_printf(sb, "{\"t\":\"state\",\"state\":\"%s\",\"session\":%s,\"rider\":",
 			  recorder_state_str(st.state), st.session_active ? "true" : "false");
 	sb_json_str(sb, st.rider);
+	sb_printf(sb, ",\"obstacle\":");
+	sb_json_str(sb, st.obstacle);
 	sb_printf(sb, ",\"trick\":");
 	sb_json_str(sb, st.trick);
 
@@ -343,7 +345,9 @@ static void build_samples(sb_t *sb)
 		sb_json_str(sb, it->quality);
 		sb_printf(sb, ",");
 		sb_json_str(sb, it->rider);
-		sb_printf(sb, ",%" PRId64 ",%.0f,%.2f]", it->t_unix_ms, it->peak_gyro_dps, it->peak_acc_g);
+		sb_printf(sb, ",%" PRId64 ",%.0f,%.2f,", it->t_unix_ms, it->peak_gyro_dps, it->peak_acc_g);
+		sb_json_str(sb, it->obstacle);
+		sb_printf(sb, "]");
 	}
 	sb_printf(sb, "]}");
 	free(items);
@@ -495,6 +499,11 @@ static const char *parse_recorder_cmd(const char *name, const cJSON *msg, record
 		{
 			return "session_start needs a trick";
 		}
+		// obstacle is optional (older pages): default to the first one.
+		if (!get_name(msg, "obstacle", cmd->session.obstacle))
+		{
+			labels_first(LABEL_CAT_OBSTACLE, cmd->session.obstacle);
+		}
 		const cJSON *ms = cJSON_GetObjectItemCaseSensitive(msg, "unix_ms");
 		cmd->session.browser_unix_ms = cJSON_IsNumber(ms) ? (int64_t)ms->valuedouble : 0;
 		return NULL;
@@ -553,7 +562,7 @@ static const char *parse_recorder_cmd(const char *name, const cJSON *msg, record
 		const char *op = name + 6;
 		if (strcmp(op, "add") == 0) cmd->type = REC_CMD_LABEL_ADD;
 		else if (strcmp(op, "remove") == 0) cmd->type = REC_CMD_LABEL_REMOVE;
-		else if (strcmp(op, "move") == 0) cmd->type = REC_CMD_LABEL_MOVE;
+		else if (strcmp(op, "reorder") == 0) cmd->type = REC_CMD_LABEL_REORDER;
 		else if (strcmp(op, "reset") == 0) cmd->type = REC_CMD_LABEL_RESET;
 		else return "unknown label command";
 
@@ -564,14 +573,37 @@ static const char *parse_recorder_cmd(const char *name, const cJSON *msg, record
 			return "unknown label category";
 		}
 		cmd->label.cat = (label_cat_t)c;
+		if (cmd->type == REC_CMD_LABEL_REORDER)
+		{
+			const cJSON *names = cJSON_GetObjectItemCaseSensitive(msg, "names");
+			const int n = cJSON_IsArray(names) ? cJSON_GetArraySize(names) : 0;
+			if (n < 1 || n > LABELS_MAX_PER_CAT)
+			{
+				return "label_reorder needs names[]";
+			}
+			label_name_t *order = heap_caps_calloc((size_t)n, sizeof(label_name_t), MALLOC_CAP_SPIRAM);
+			if (order == NULL)
+			{
+				return "out of memory";
+			}
+			int i = 0;
+			const cJSON *it;
+			cJSON_ArrayForEach(it, names)
+			{
+				if (!cJSON_IsString(it) || it->valuestring == NULL || strlen(it->valuestring) >= LABEL_NAME_MAX)
+				{
+					heap_caps_free(order);
+					return "bad name in label_reorder";
+				}
+				strcpy(order[i++], it->valuestring);
+			}
+			cmd->label.order = order;	// freed by recorder_task (or below if the post fails)
+			cmd->label.count = (uint8_t)n;
+			return NULL;
+		}
 		if (cmd->type != REC_CMD_LABEL_RESET && !get_name(msg, "name", cmd->label.name))
 		{
 			return "label name missing or too long";
-		}
-		if (cmd->type == REC_CMD_LABEL_MOVE)
-		{
-			const cJSON *dir = cJSON_GetObjectItemCaseSensitive(msg, "dir");
-			cmd->label.direction = (cJSON_IsNumber(dir) && dir->valueint < 0) ? -1 : 1;
 		}
 		return NULL;
 	}
@@ -640,6 +672,10 @@ static esp_err_t ws_handle_message(httpd_req_t *req, const char *text)
 		}
 		else if (recorder_post(&cmd, pdMS_TO_TICKS(POST_TIMEOUT_MS)) != ESP_OK)
 		{
+			if (cmd.type == REC_CMD_LABEL_REORDER)
+			{
+				heap_caps_free(cmd.label.order);	// not handed over
+			}
 			err = ws_reply_error(req, "Device busy, try again");
 		}
 		// Results arrive as "state" broadcasts (notice field).

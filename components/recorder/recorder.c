@@ -5,7 +5,7 @@
  *
  * dataset.jsonl record line (one per labelled sample, keys in this order):
  *   {"id":12,"trick":"kickflip","quality":"clean","rider":"Ann",
- *    "t_unix_ms":1732380000000,
+ *    "obstacle":"flat","t_unix_ms":1732380000000,
  *    "trigger_index":200,"uptime_ms":123456,"peak_gyro_dps":812.3,
  *    "peak_acc_g":5.12,"trigger":"gyro","n":500,
  *    "data_b64":"<base64 of n x 6 int16 little-endian: ax ay az gx gy gz>"}
@@ -64,7 +64,12 @@ typedef struct {
 	char rider[REC_RIDER_MAX];
 	label_name_t trick;
 	label_name_t quality;
+	label_name_t obstacle;
 } rec_entry_t;
+
+// Lines written before obstacles existed have no "obstacle" key; all of
+// them were recorded on flat ground.
+#define LEGACY_OBSTACLE		"flat"
 
 // ---- Shared state, guarded by s_mutex -------------------------------------
 static SemaphoreHandle_t s_mutex;
@@ -258,6 +263,8 @@ static bool parse_record_line(const char *line, size_t len, rec_entry_t *e)
 		e->peak_acc_g = (float)json_num(obj, "peak_acc_g", 0);
 		copy_name(e->trick, trick);
 		copy_name(e->quality, quality);
+		const char *obstacle = json_str(obj, "obstacle");
+		copy_name(e->obstacle, labels_name_valid(obstacle) ? obstacle : LEGACY_OBSTACLE);
 		const char *rider = json_str(obj, "rider");
 		strlcpy(e->rider, rider != NULL ? rider : "", sizeof(e->rider));
 		ok = true;
@@ -286,6 +293,7 @@ static size_t build_record_line(const rec_entry_t *e, const capture_t *cap)
 	cJSON_AddStringToObject(obj, "trick", e->trick);
 	cJSON_AddStringToObject(obj, "quality", e->quality);
 	cJSON_AddStringToObject(obj, "rider", e->rider);
+	cJSON_AddStringToObject(obj, "obstacle", e->obstacle);
 	cJSON_AddNumberToObject(obj, "t_unix_ms", (double)e->t_unix_ms);
 	cJSON_AddNumberToObject(obj, "trigger_index", cap->trigger_index);
 	cJSON_AddNumberToObject(obj, "uptime_ms", (double)(cap->trigger_uptime_us / 1000));
@@ -526,6 +534,11 @@ static void cmd_session_start(const recorder_cmd_t *cmd)
 		notice(REC_NOTICE_ERROR, "Session not started: unknown trick '%s'", cmd->session.trick);
 		return;
 	}
+	if (!labels_contains(LABEL_CAT_OBSTACLE, cmd->session.obstacle))
+	{
+		notice(REC_NOTICE_ERROR, "Session not started: unknown obstacle '%s'", cmd->session.obstacle);
+		return;
+	}
 	const int64_t uptime_ms = esp_timer_get_time() / 1000;
 	s_unix_offset_ms = (cmd->session.browser_unix_ms > 0) ? cmd->session.browser_unix_ms - uptime_ms : 0;
 
@@ -535,14 +548,15 @@ static void cmd_session_start(const recorder_cmd_t *cmd)
 	s_st.session_active = true;
 	strlcpy(s_st.rider, cmd->session.rider, sizeof(s_st.rider));
 	copy_name(s_st.trick, cmd->session.trick);
+	copy_name(s_st.obstacle, cmd->session.obstacle);
 	unlock();
 
 	if (state == REC_STATE_IDLE)
 	{
 		set_state(REC_STATE_ARMED);
 	}
-	notice(REC_NOTICE_INFO, "%s: %s, %s", was_active ? "Session updated" : "Session started",
-			cmd->session.rider[0] ? cmd->session.rider : "(no name)", cmd->session.trick);
+	notice(REC_NOTICE_INFO, "%s: %s, %s on %s", was_active ? "Session updated" : "Session started",
+			cmd->session.rider[0] ? cmd->session.rider : "(no name)", cmd->session.trick, cmd->session.obstacle);
 }
 
 static void cmd_session_stop(void)
@@ -588,6 +602,7 @@ static void cmd_label(const char *quality)
 	e.id = s_st.next_id;
 	strlcpy(e.rider, s_st.rider, sizeof(e.rider));
 	copy_name(e.trick, s_st.trick);
+	copy_name(e.obstacle, s_st.obstacle);
 	const size_t file_bytes = s_st.file_bytes;
 	const bool storage_ok = s_st.storage_ok;
 	const bool room = ensure_capacity_locked();
@@ -812,16 +827,17 @@ static void cmd_clear_all(void)
 /** After a trick was removed (or the list reset), move the session off it. */
 static void fix_session_label(label_cat_t cat, const char *removed)
 {
-	if (cat != LABEL_CAT_TRICK)
+	char *field = (cat == LABEL_CAT_TRICK) ? s_st.trick : (cat == LABEL_CAT_OBSTACLE) ? s_st.obstacle : NULL;
+	if (field == NULL)
 	{
 		return;
 	}
 	label_name_t first;
 	labels_first(cat, first);
 	lock();
-	if (removed == NULL ? !labels_contains(cat, s_st.trick) : strcmp(s_st.trick, removed) == 0)
+	if (removed == NULL ? !labels_contains(cat, field) : strcmp(field, removed) == 0)
 	{
-		copy_name(s_st.trick, first);
+		copy_name(field, first);
 	}
 	unlock();
 }
@@ -856,9 +872,11 @@ static void cmd_label_catalog(const recorder_cmd_t *cmd)
 			else notice(REC_NOTICE_ERROR, "Saving %s labels failed: %s", cat_s, esp_err_to_name(err));
 			break;
 
-		case REC_CMD_LABEL_MOVE:
-			err = labels_move(cat, name, cmd->label.direction);
-			if (err != ESP_OK) notice(REC_NOTICE_WARN, "Could not move %s '%s'", cat_s, name);
+		case REC_CMD_LABEL_REORDER:
+			err = labels_set_order(cat, cmd->label.order, cmd->label.count);
+			heap_caps_free(cmd->label.order);	// owned by us since recorder_post()
+			if (err == ESP_ERR_INVALID_STATE) notice(REC_NOTICE_WARN, "%s list changed meanwhile - order not saved", cat_s);
+			else if (err != ESP_OK) notice(REC_NOTICE_ERROR, "Saving %s order failed: %s", cat_s, esp_err_to_name(err));
 			break;
 
 		case REC_CMD_LABEL_RESET:
@@ -899,7 +917,7 @@ static void handle_cmd(const recorder_cmd_t *cmd)
 		case REC_CMD_CLEAR_ALL:			cmd_clear_all(); break;
 		case REC_CMD_LABEL_ADD:
 		case REC_CMD_LABEL_REMOVE:
-		case REC_CMD_LABEL_MOVE:
+		case REC_CMD_LABEL_REORDER:
 		case REC_CMD_LABEL_RESET:		cmd_label_catalog(cmd); break;
 		default:
 			ESP_LOGW(TAG, "Unknown command %d", (int)cmd->type);
@@ -987,6 +1005,8 @@ esp_err_t recorder_init(QueueHandle_t capture_q)
 	label_name_t first;
 	labels_first(LABEL_CAT_TRICK, first);
 	copy_name(s_st.trick, first);
+	labels_first(LABEL_CAT_OBSTACLE, first);
+	copy_name(s_st.obstacle, first);
 	s_st.state = REC_STATE_IDLE;
 	imu_set_capture_enabled(false);
 
@@ -1102,6 +1122,7 @@ esp_err_t recorder_list_samples(recorder_sample_info_t **out, size_t *count)
 				memcpy(o->rider, e->rider, sizeof(o->rider));
 				memcpy(o->trick, e->trick, sizeof(o->trick));
 				memcpy(o->quality, e->quality, sizeof(o->quality));
+				memcpy(o->obstacle, e->obstacle, sizeof(o->obstacle));
 			}
 		}
 	}

@@ -27,11 +27,12 @@ typedef struct {
 	label_name_t names[LABELS_MAX_PER_CAT];
 } label_list_t;
 
-static const char *const CAT_NAMES[LABEL_CAT_COUNT] = { "trick", "quality" };
-static const char *const NVS_KEYS[LABEL_CAT_COUNT] = { "lbl_trick", "lbl_quality" };
+static const char *const CAT_NAMES[LABEL_CAT_COUNT] = { "trick", "quality", "obstacle" };
+static const char *const NVS_KEYS[LABEL_CAT_COUNT] = { "lbl_trick", "lbl_quality", "lbl_obstacle" };
 static const char *const SEEDS[LABEL_CAT_COUNT] = {
 	CONFIG_RECORDER_DEFAULT_TRICKS,
 	CONFIG_RECORDER_DEFAULT_QUALITIES,
+	CONFIG_RECORDER_DEFAULT_OBSTACLES,
 };
 
 static SemaphoreHandle_t s_mutex;
@@ -291,27 +292,38 @@ esp_err_t labels_remove(label_cat_t cat, const char *name)
 	return err;
 }
 
-esp_err_t labels_move(label_cat_t cat, const char *name, int direction)
+esp_err_t labels_set_order(label_cat_t cat, const label_name_t *names, size_t count)
 {
-	if (!cat_valid(cat) || name == NULL || (direction != -1 && direction != 1))
+	if (!cat_valid(cat) || names == NULL)
 	{
 		return ESP_ERR_INVALID_ARG;
 	}
 	esp_err_t err = ESP_OK;
 	xSemaphoreTake(s_mutex, portMAX_DELAY);
 	label_list_t *list = &s_lists[cat];
-	const int idx = find_locked(list, name);
-	const int to = idx + direction;
-	if (idx < 0)
+
+	// Must be a permutation of the current list: same size, every name
+	// present, no duplicates (the list itself has none).
+	bool used[LABELS_MAX_PER_CAT] = { false };
+	if (count != list->count)
 	{
-		err = ESP_ERR_NOT_FOUND;
+		err = ESP_ERR_INVALID_STATE;
 	}
-	else if (to >= 0 && to < list->count)
+	for (size_t i = 0; err == ESP_OK && i < count; i++)
 	{
-		label_name_t tmp;
-		memcpy(tmp, list->names[to], sizeof(tmp));
-		memcpy(list->names[to], list->names[idx], sizeof(tmp));
-		memcpy(list->names[idx], tmp, sizeof(tmp));
+		const int idx = (memchr(names[i], '\0', LABEL_NAME_MAX) != NULL) ? find_locked(list, names[i]) : -1;
+		if (idx < 0 || used[idx])
+		{
+			err = ESP_ERR_INVALID_STATE;
+		}
+		else
+		{
+			used[idx] = true;
+		}
+	}
+	if (err == ESP_OK)
+	{
+		memcpy(list->names, names, count * sizeof(label_name_t));
 		err = persist_locked(cat);
 	}
 	xSemaphoreGive(s_mutex);
