@@ -35,8 +35,8 @@ extern "C" {
 typedef void (*wifi_connected_event_callback_t)(bool connected, void *user_ctx);
 
 // WiFi application settings
-#define WIFI_AP_SSID				"Orio-Setup"		// AP name
-#define WIFI_AP_PASSWORD			"orio1234"			// AP password (min. 8 znakow - wymog WPA2)
+#define WIFI_AP_SSID				"SkateSense-Setup"	// AP name
+#define WIFI_AP_PASSWORD			"skate1234"			// AP password (min. 8 chars - WPA2 requirement)
 #define WIFI_AP_CHANNEL				1					// AP channel
 #define WIFI_AP_SSID_HIDDEN			0					// AP visibility
 #define WIFI_AP_MAX_CONNECTIONS		5					// AP max clients

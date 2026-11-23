@@ -42,10 +42,10 @@
 static const char TAG[] = "recorder";
 
 #define NVS_KEY_NEXT_ID			"rec_next_id"
-#define LINE_CAP				(12 * 1024)		// one record line is ~8.3 KB
+#define LINE_CAP				REC_LINE_MAX	// one record line is ~8.3 KB
 #define META_CAP				768
 #define DATA_BYTES				(IMU_CAPTURE_LEN * sizeof(imu_sample_t))
-#define DATA_KEY				",\"data_b64\":\""
+#define DATA_KEY				REC_JSONL_DATA_KEY
 #define RECORD_PREFIX			"{\"id\":"
 #define TOMBSTONE_PREFIX		"{\"deleted\":"
 #define LOOP_TIMEOUT_MS			500

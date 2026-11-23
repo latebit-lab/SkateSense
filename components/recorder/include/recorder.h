@@ -45,8 +45,13 @@
 extern "C" {
 #endif
 
-#define REC_RIDER_MAX		32		// including NUL
+#define REC_RIDER_MAX		32		// bytes including NUL (UTF-8)
 #define REC_NOTICE_MAX		96
+#define REC_LINE_MAX		(12 * 1024)	// upper bound of one dataset.jsonl line
+
+// In a dataset.jsonl record line, everything before this key is the JSON
+// metadata object (minus its closing brace); the base64 payload follows.
+#define REC_JSONL_DATA_KEY	",\"data_b64\":\""
 
 typedef enum {
 	REC_STATE_IDLE = 0,			// no session

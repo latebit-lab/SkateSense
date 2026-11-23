@@ -1,0 +1,12 @@
+menu "SkateSense"
+
+    comment "Wi-Fi (phone hotspot SSID/password) is set at runtime from the web app (SoftAP SkateSense-Setup), not here."
+
+    config SKATESENSE_MDNS_HOSTNAME
+        string "mDNS hostname (without .local)"
+        default "skatesense"
+        help
+            The device answers as <hostname>.local on the network it joins
+            (e.g. http://skatesense.local on the phone hotspot).
+
+endmenu

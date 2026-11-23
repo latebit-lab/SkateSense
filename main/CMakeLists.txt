@@ -8,6 +8,8 @@ idf_component_register(
         imu
         recorder
         esp_netif
+        esp_app_format
+        esp_system
         esp_timer
         heap
         log

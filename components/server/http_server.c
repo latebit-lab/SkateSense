@@ -22,16 +22,10 @@
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
 #include "esp_heap_caps.h"
-#include "wake_word.h"
-#include "audio_codecs_selftest.h"
-#include "audio_debug.h"
-#include "audio_debug_wav.h"
-#include "audio_pipeline.h"
-#include "es8311.h"
+#include "skate_api.h"
 #include <stdlib.h>
 
 nvs_network_data_t network_data;
-nvs_wake_word_data_t wake_word_data;
 
 // Firmware update status
 static int g_fw_update_status = OTA_UPDATE_PENDING;
@@ -54,30 +48,8 @@ static esp_err_t settings_net_post_handler(httpd_req_t *req);
 static esp_err_t settings_net_get_handler(httpd_req_t *req);
 static esp_err_t settings_ip_get_handler(httpd_req_t *req);
 
-//wake word settings handlers
-static esp_err_t settings_wakeword_post_handler(httpd_req_t *req);
-static esp_err_t settings_wakeword_get_handler(httpd_req_t *req);
-static esp_err_t settings_ei_threshold_get_handler(httpd_req_t *req);
-static esp_err_t settings_ei_threshold_post_handler(httpd_req_t *req);
-static void wake_word_reset_callback(void *arg);
 
-//debug tab handlers
-static esp_err_t debug_selftest_post_handler(httpd_req_t *req);
-static esp_err_t debug_record_post_handler(httpd_req_t *req);
-static esp_err_t debug_record_status_get_handler(httpd_req_t *req);
-static esp_err_t debug_recording_get_handler(httpd_req_t *req);
-static esp_err_t debug_play_recording_post_handler(httpd_req_t *req);
-static esp_err_t debug_play_wav_post_handler(httpd_req_t *req);
-static esp_err_t debug_send_prompt_post_handler(httpd_req_t *req);
-static esp_err_t debug_prompt_status_get_handler(httpd_req_t *req);
-static esp_err_t debug_prompt_response_get_handler(httpd_req_t *req);
-static esp_err_t debug_volume_get_handler(httpd_req_t *req);
-static esp_err_t debug_volume_post_handler(httpd_req_t *req);
-
-
-// Embedded files: JQuery, index.html, app.css, app.js and favicon.ico files
-extern const uint8_t jquery_3_3_1_min_js_start[]	asm("_binary_jquery_3_3_1_min_js_start");
-extern const uint8_t jquery_3_3_1_min_js_end[]		asm("_binary_jquery_3_3_1_min_js_end");
+// Embedded files: index.html, app.css, app.js, icons.svg and favicon.ico files
 extern const uint8_t index_html_start[]				asm("_binary_index_html_start");
 extern const uint8_t index_html_end[]				asm("_binary_index_html_end");
 extern const uint8_t app_css_start[]				asm("_binary_app_css_start");
@@ -114,25 +86,6 @@ esp_timer_handle_t fw_update_reset;
 void http_server_fw_update_reset_callback(void *arg)
 {
 	ESP_LOGI(TAG, "http_server_fw_update_reset_callback: Timer timed-out, restarting the device");
-	esp_restart();
-}
-
-/**
- * ESP32 timer configuration for restarting after a wake word engine change.
- * Kept separate from fw_update_reset_args (OTA-specific, coupled to
- * g_fw_update_status) to avoid cross-wiring unrelated restart flows.
- */
-const esp_timer_create_args_t wake_word_reset_args = {
-		.callback = &wake_word_reset_callback,
-		.arg = NULL,
-		.dispatch_method = ESP_TIMER_TASK,
-		.name = "wake_word_reset"
-};
-esp_timer_handle_t wake_word_reset_timer;
-
-static void wake_word_reset_callback(void *arg)
-{
-	ESP_LOGI(TAG, "wake_word_reset_callback: restarting device to apply new wake word engine");
 	esp_restart();
 }
 
@@ -210,21 +163,6 @@ static void http_server_monitor(void *parameter)
 			}
 		}
 	}
-}
-
-/**
- * Jquery get handler is requested when accessing the web page.
- * @param req HTTP request for which the uri needs to be handled.
- * @return ESP_OK
- */
-static esp_err_t http_server_jquery_handler(httpd_req_t *req)
-{
-	ESP_LOGI(TAG, "Jquery requested");
-
-	httpd_resp_set_type(req, "application/javascript");
-	httpd_resp_send(req, (const char *)jquery_3_3_1_min_js_start, jquery_3_3_1_min_js_end - jquery_3_3_1_min_js_start);
-
-	return ESP_OK;
 }
 
 /**
@@ -435,11 +373,20 @@ static httpd_handle_t http_server_configure(void)
 	config.stack_size = HTTP_SERVER_TASK_STACK_SIZE;
 
 	// Increase uri handlers
-	config.max_uri_handlers = 28; /* 26 registered below (incl. /api/config/wakeword/threshold GET+POST) + 2 headroom */
+	config.max_uri_handlers = 10 + SKATE_API_URI_HANDLERS + 2; /* 10 registered below + skate API + 2 headroom */
 
 	// Increase the timeout limits
 	config.recv_wait_timeout = 10;
-	config.send_wait_timeout = 10;
+	config.send_wait_timeout = 5;	// a phone that left the hotspot must not stall the WebSocket broadcaster for long
+
+	// Phones drop off the hotspot without closing their sockets: detect dead
+	// peers with TCP keep-alive (~20 s) and recycle the oldest socket when
+	// all are in use, so a reconnecting browser always gets one.
+	config.lru_purge_enable = true;
+	config.keep_alive_enable = true;
+	config.keep_alive_idle = 5;
+	config.keep_alive_interval = 5;
+	config.keep_alive_count = 3;
 
 	ESP_LOGI(TAG,
 			"http_server_configure: Starting server on port: '%d' with task priority: '%d'",
@@ -450,15 +397,6 @@ static httpd_handle_t http_server_configure(void)
 	if (httpd_start(&http_server_handle, &config) == ESP_OK)
 	{
 		ESP_LOGI(TAG, "http_server_configure: Registering URI handlers");
-
-		// register query handler
-		httpd_uri_t jquery_js = {
-				.uri = "/jquery-3.3.1.min.js",
-				.method = HTTP_GET,
-				.handler = http_server_jquery_handler,
-				.user_ctx = NULL
-		};
-		httpd_register_uri_handler(http_server_handle, &jquery_js);
 
 		// register index.html handler
 		httpd_uri_t index_html = {
@@ -547,127 +485,8 @@ static httpd_handle_t http_server_configure(void)
 		};
 		httpd_register_uri_handler(http_server_handle, &ip_addr_get);
 
-		//wake word settings handlers
-	    httpd_uri_t settings_wakeword_post = {
-	    		 .uri = "/api/config/wakeword",
-	    		 .method = HTTP_POST,
-	    		 .handler = settings_wakeword_post_handler,
-	    		 .user_ctx = NULL
-		};
-		httpd_register_uri_handler(http_server_handle, &settings_wakeword_post);
-
-		httpd_uri_t settings_wakeword_get = {
-	    		 .uri = "/api/config/wakeword",
-	    		 .method = HTTP_GET,
-	    		 .handler = settings_wakeword_get_handler,
-	    		 .user_ctx = NULL
-		};
-		httpd_register_uri_handler(http_server_handle, &settings_wakeword_get);
-
-		httpd_uri_t settings_ei_threshold_get = {
-				 .uri = "/api/config/wakeword/threshold",
-				 .method = HTTP_GET,
-				 .handler = settings_ei_threshold_get_handler,
-				 .user_ctx = NULL
-		};
-		httpd_register_uri_handler(http_server_handle, &settings_ei_threshold_get);
-
-		httpd_uri_t settings_ei_threshold_post = {
-				 .uri = "/api/config/wakeword/threshold",
-				 .method = HTTP_POST,
-				 .handler = settings_ei_threshold_post_handler,
-				 .user_ctx = NULL
-		};
-		httpd_register_uri_handler(http_server_handle, &settings_ei_threshold_post);
-
-		//debug tab handlers
-		httpd_uri_t debug_selftest = {
-				 .uri = "/api/debug/selftest",
-				 .method = HTTP_POST,
-				 .handler = debug_selftest_post_handler,
-				 .user_ctx = NULL
-		};
-		httpd_register_uri_handler(http_server_handle, &debug_selftest);
-
-		httpd_uri_t debug_record = {
-				 .uri = "/api/debug/record",
-				 .method = HTTP_POST,
-				 .handler = debug_record_post_handler,
-				 .user_ctx = NULL
-		};
-		httpd_register_uri_handler(http_server_handle, &debug_record);
-
-		httpd_uri_t debug_record_status = {
-				 .uri = "/api/debug/record/status",
-				 .method = HTTP_GET,
-				 .handler = debug_record_status_get_handler,
-				 .user_ctx = NULL
-		};
-		httpd_register_uri_handler(http_server_handle, &debug_record_status);
-
-		httpd_uri_t debug_recording = {
-				 .uri = "/api/debug/recording",
-				 .method = HTTP_GET,
-				 .handler = debug_recording_get_handler,
-				 .user_ctx = NULL
-		};
-		httpd_register_uri_handler(http_server_handle, &debug_recording);
-
-		httpd_uri_t debug_play_recording = {
-				 .uri = "/api/debug/play_recording",
-				 .method = HTTP_POST,
-				 .handler = debug_play_recording_post_handler,
-				 .user_ctx = NULL
-		};
-		httpd_register_uri_handler(http_server_handle, &debug_play_recording);
-
-		httpd_uri_t debug_play_wav = {
-				 .uri = "/api/debug/play_wav",
-				 .method = HTTP_POST,
-				 .handler = debug_play_wav_post_handler,
-				 .user_ctx = NULL
-		};
-		httpd_register_uri_handler(http_server_handle, &debug_play_wav);
-
-		httpd_uri_t debug_send_prompt = {
-				 .uri = "/api/debug/send_prompt",
-				 .method = HTTP_POST,
-				 .handler = debug_send_prompt_post_handler,
-				 .user_ctx = NULL
-		};
-		httpd_register_uri_handler(http_server_handle, &debug_send_prompt);
-
-		httpd_uri_t debug_prompt_status = {
-				 .uri = "/api/debug/send_prompt/status",
-				 .method = HTTP_GET,
-				 .handler = debug_prompt_status_get_handler,
-				 .user_ctx = NULL
-		};
-		httpd_register_uri_handler(http_server_handle, &debug_prompt_status);
-
-		httpd_uri_t debug_prompt_response = {
-				 .uri = "/api/debug/prompt_response",
-				 .method = HTTP_GET,
-				 .handler = debug_prompt_response_get_handler,
-				 .user_ctx = NULL
-		};
-		httpd_register_uri_handler(http_server_handle, &debug_prompt_response);
-
-		httpd_uri_t debug_volume_get = {
-				 .uri = "/api/debug/volume",
-				 .method = HTTP_GET,
-				 .handler = debug_volume_get_handler,
-				 .user_ctx = NULL
-		};
-		httpd_register_uri_handler(http_server_handle, &debug_volume_get);
-
-		httpd_uri_t debug_volume_post = {
-				 .uri = "/api/debug/volume",
-				 .method = HTTP_POST,
-				 .handler = debug_volume_post_handler,
-				 .user_ctx = NULL
-		};
-		httpd_register_uri_handler(http_server_handle, &debug_volume_post);
+		// SkateSense: WebSocket API (/ws), dataset export, device restart
+		skate_api_register(http_server_handle);
 
 		return http_server_handle;
 	}
@@ -751,8 +570,8 @@ static esp_err_t settings_net_post_handler(httpd_req_t *req){
         return ESP_FAIL;
     }
 	
-	strcpy(network_data.ssid, ssid_json->valuestring);
-	strcpy(network_data.password, password_json->valuestring);
+	strlcpy(network_data.ssid, ssid_json->valuestring, sizeof(network_data.ssid));
+	strlcpy(network_data.password, password_json->valuestring, sizeof(network_data.password));
 	
     // Save to NVS
     esp_err_t err = nvs_save_data(NVS_KEY_WIFI_CONFIG, &network_data, sizeof(network_data));
@@ -811,485 +630,5 @@ static esp_err_t settings_ip_get_handler(httpd_req_t *req){
     httpd_resp_send(req, resp_str, HTTPD_RESP_USE_STRLEN);
 
     return ESP_OK;
-}
-
-/**
- * Saves the selected wake word engine (WAKE_WORD_ENGINE_MULTINET7 or
- * WAKE_WORD_ENGINE_EDGE_IMPULSE) to NVS and restarts the device shortly
- * after, so main.c's app_main() picks it up on the next boot (see
- * wake_word.h / main.c - switching is NVS + restart, not a live swap).
- */
-static esp_err_t settings_wakeword_post_handler(httpd_req_t *req){
-	set_cors_headers(req);
-	ESP_LOGI(TAG, "Wake word engine change requested");
-	char buf[64] = { 0 };
-	int ret, total_length = 0;
-
-	do {
-		ret = httpd_req_recv(req, buf + total_length, sizeof(buf) - total_length - 1);
-		if (ret == HTTPD_SOCK_ERR_TIMEOUT) {
-			ESP_LOGI(TAG, "timeout, continue receiving");
-			continue;
-		}
-		if (ret < 0) {
-			ESP_LOGE(TAG, "Error receiving data! (status = %d)", ret);
-			return ESP_FAIL;
-		}
-		total_length += ret;
-		buf[total_length] = '\0';
-	} while (ret >= sizeof(buf) - total_length);
-
-	ESP_LOGI(TAG, "Received JSON: %s", buf);
-
-	cJSON *json = cJSON_Parse(buf);
-	if (!json) {
-		ESP_LOGE(TAG, "Failed to parse JSON");
-		httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid JSON");
-		return ESP_FAIL;
-	}
-
-	const cJSON *engine_json = cJSON_GetObjectItemCaseSensitive(json, "engine");
-	if (!cJSON_IsNumber(engine_json)) {
-		ESP_LOGE(TAG, "engine field missing or not a number");
-		cJSON_Delete(json);
-		httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "engine (int) is required");
-		return ESP_FAIL;
-	}
-
-	int engine_val = engine_json->valueint;
-	/* Only MultiNet7 (0) and Edge Impulse (1) are selectable from the web
-	 * panel today - WakeNet (2) is reserved for future use, see
-	 * wake_word.h's wake_word_engine_kind_t. */
-	if (engine_val != WAKE_WORD_ENGINE_MULTINET7 && engine_val != WAKE_WORD_ENGINE_EDGE_IMPULSE) {
-		ESP_LOGE(TAG, "Unsupported wake word engine value: %d", engine_val);
-		cJSON_Delete(json);
-		httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "engine must be 0 (MultiNet7) or 1 (Edge Impulse)");
-		return ESP_FAIL;
-	}
-
-	wake_word_data.engine = (uint8_t)engine_val;
-	cJSON_Delete(json);
-
-	esp_err_t err = nvs_save_data(NVS_KEY_WAKE_WORD_ENGINE, &wake_word_data, sizeof(wake_word_data));
-	if (err != ESP_OK) {
-		ESP_LOGE(TAG, "Failed to save wake word engine choice (err=0x%x)", err);
-		httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Failed to save wake word engine choice");
-		return err;
-	}
-
-	httpd_resp_sendstr(req, "Wake word engine saved, restarting...");
-
-	/* Delayed restart: gives the HTTP response time to reach the browser
-	 * before the device reboots, same pattern as
-	 * http_server_fw_update_reset_timer(). */
-	ESP_ERROR_CHECK(esp_timer_create(&wake_word_reset_args, &wake_word_reset_timer));
-	ESP_ERROR_CHECK(esp_timer_start_once(wake_word_reset_timer, 3000000));
-
-	return ESP_OK;
-}
-
-static esp_err_t settings_wakeword_get_handler(httpd_req_t *req){
-	set_cors_headers(req);
-	ESP_LOGI(TAG, "Wake word engine requested");
-
-	esp_err_t err = nvs_load_data(NVS_KEY_WAKE_WORD_ENGINE, &wake_word_data, sizeof(wake_word_data));
-	uint8_t engine = (err == ESP_OK) ? wake_word_data.engine : WAKE_WORD_ENGINE_MULTINET7;
-
-	char json_response[64];
-	snprintf(json_response, sizeof(json_response), "{\"engine\":%d}", (int)engine);
-	httpd_resp_set_type(req, "application/json");
-	httpd_resp_sendstr(req, json_response);
-
-	return ESP_OK;
-}
-
-/**
- * GET /api/config/wakeword/threshold - current Edge Impulse detection
- * threshold and the allowed range.
- */
-static esp_err_t settings_ei_threshold_get_handler(httpd_req_t *req) {
-	set_cors_headers(req);
-
-	char json_response[96];
-	snprintf(json_response, sizeof(json_response), "{\"threshold\":%.2f,\"min\":%.2f,\"max\":%.2f}",
-			 wake_word_ei_get_threshold(), WAKE_WORD_EI_THRESHOLD_MIN, WAKE_WORD_EI_THRESHOLD_MAX);
-	httpd_resp_set_type(req, "application/json");
-	httpd_resp_sendstr(req, json_response);
-	return ESP_OK;
-}
-
-/**
- * POST /api/config/wakeword/threshold {"threshold": 0.50-0.99} - applies the
- * Edge Impulse detection threshold immediately (no restart) and persists it
- * in NVS (re-applied at boot by main.c).
- */
-static esp_err_t settings_ei_threshold_post_handler(httpd_req_t *req) {
-	set_cors_headers(req);
-	char buf[64] = { 0 };
-
-	int ret = httpd_req_recv(req, buf, sizeof(buf) - 1);
-	if (ret <= 0) {
-		httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Empty request");
-		return ESP_FAIL;
-	}
-	buf[ret] = '\0';
-
-	cJSON *json = cJSON_Parse(buf);
-	const cJSON *thr_json = json ? cJSON_GetObjectItemCaseSensitive(json, "threshold") : NULL;
-	float threshold = cJSON_IsNumber(thr_json) ? (float)thr_json->valuedouble : -1.0f;
-	cJSON_Delete(json);
-	/* Stored as whole percent, so round to 0.01 before validating. */
-	int percent = (int)(threshold * 100.0f + 0.5f);
-	threshold = percent / 100.0f;
-	if (wake_word_ei_set_threshold(threshold) != ESP_OK) {
-		httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "threshold (number 0.50-0.99) is required");
-		return ESP_FAIL;
-	}
-	nvs_ei_threshold_data_t thr_data = { .percent = (uint8_t)percent };
-	esp_err_t err = nvs_save_data(NVS_KEY_EI_THRESHOLD, &thr_data, sizeof(thr_data));
-	if (err != ESP_OK) {
-		ESP_LOGW(TAG, "Edge Impulse threshold applied but not saved to NVS (err=0x%x)", err);
-	}
-
-	char json_response[48];
-	snprintf(json_response, sizeof(json_response), "{\"threshold\":%.2f}", threshold);
-	httpd_resp_set_type(req, "application/json");
-	httpd_resp_sendstr(req, json_response);
-	return ESP_OK;
-}
-
-//***************************DEBUG TAB HANDLERS*****************************/
-
-/** Max accepted /api/debug/play_wav upload, to bound the PSRAM allocation
- *  before content_len is even validated as a real WAV file. */
-#define DEBUG_PLAY_WAV_MAX_BYTES (2 * 1024 * 1024)
-
-/**
- * Runs audio_debug_play_recording()/play_wav_buffer() in a dedicated task
- * so the (potentially several-second) blocking I2S playback never ties up
- * the httpd worker - see the plan's finding that esp_http_server is
- * effectively single-threaded per request.
- */
-static void debug_play_recording_task(void *arg) {
-	(void)arg;
-	esp_err_t err = audio_debug_play_recording();
-	if (err != ESP_OK) {
-		ESP_LOGW(TAG, "audio_debug_play_recording failed: %s", esp_err_to_name(err));
-	}
-	vTaskDelete(NULL);
-}
-
-typedef struct {
-	uint8_t *wav_buf; /* heap/PSRAM, owned by the task, freed when done */
-	size_t   wav_len;
-} debug_play_wav_task_arg_t;
-
-static void debug_play_wav_task(void *arg) {
-	debug_play_wav_task_arg_t *task_arg = (debug_play_wav_task_arg_t *)arg;
-	esp_err_t err = audio_debug_play_wav_buffer(task_arg->wav_buf, task_arg->wav_len);
-	if (err != ESP_OK) {
-		ESP_LOGW(TAG, "audio_debug_play_wav_buffer failed: %s", esp_err_to_name(err));
-	}
-	free(task_arg->wav_buf);
-	free(task_arg);
-	vTaskDelete(NULL);
-}
-
-/**
- * GET /api/debug/volume - current speaker (ES8311 DAC) volume in percent.
- */
-static esp_err_t debug_volume_get_handler(httpd_req_t *req) {
-	set_cors_headers(req);
-
-	char json_response[32];
-	snprintf(json_response, sizeof(json_response), "{\"volume\":%d}", (int)es8311_get_volume());
-	httpd_resp_set_type(req, "application/json");
-	httpd_resp_sendstr(req, json_response);
-	return ESP_OK;
-}
-
-/**
- * POST /api/debug/volume {"volume": 0-100} - applies the speaker volume
- * immediately and persists it in NVS (re-applied at boot by main.c).
- */
-static esp_err_t debug_volume_post_handler(httpd_req_t *req) {
-	set_cors_headers(req);
-	char buf[64] = { 0 };
-
-	int ret = httpd_req_recv(req, buf, sizeof(buf) - 1);
-	if (ret <= 0) {
-		httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Empty request");
-		return ESP_FAIL;
-	}
-	buf[ret] = '\0';
-
-	cJSON *json = cJSON_Parse(buf);
-	const cJSON *volume_json = json ? cJSON_GetObjectItemCaseSensitive(json, "volume") : NULL;
-	if (!cJSON_IsNumber(volume_json) || volume_json->valueint < 0 || volume_json->valueint > 100) {
-		cJSON_Delete(json);
-		httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "volume (int 0-100) is required");
-		return ESP_FAIL;
-	}
-	nvs_speaker_data_t speaker_data = { .volume = (uint8_t)volume_json->valueint };
-	cJSON_Delete(json);
-
-	esp_err_t err = es8311_set_volume(speaker_data.volume);
-	if (err != ESP_OK) {
-		ESP_LOGE(TAG, "Failed to set speaker volume (err=0x%x)", err);
-		httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Failed to set volume");
-		return err;
-	}
-	err = nvs_save_data(NVS_KEY_SPEAKER_VOLUME, &speaker_data, sizeof(speaker_data));
-	if (err != ESP_OK) {
-		ESP_LOGW(TAG, "Speaker volume applied but not saved to NVS (err=0x%x)", err);
-	}
-	ESP_LOGI(TAG, "Speaker volume set to %d%%", (int)speaker_data.volume);
-
-	char json_response[32];
-	snprintf(json_response, sizeof(json_response), "{\"volume\":%d}", (int)speaker_data.volume);
-	httpd_resp_set_type(req, "application/json");
-	httpd_resp_sendstr(req, json_response);
-	return ESP_OK;
-}
-
-static esp_err_t debug_selftest_post_handler(httpd_req_t *req) {
-	set_cors_headers(req);
-	ESP_LOGI(TAG, "Audio codec self-test requested");
-
-	audio_codecs_selftest_result_t result;
-	esp_err_t err = audio_codecs_selftest_run(&result);
-	if (err != ESP_OK) {
-		httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Self-test failed to run (audio pipeline not initialised?)");
-		return err;
-	}
-
-	char json_response[256];
-	err = audio_codecs_selftest_to_json(&result, json_response, sizeof(json_response));
-	if (err != ESP_OK) {
-		httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Failed to serialise self-test result");
-		return err;
-	}
-
-	httpd_resp_set_type(req, "application/json");
-	httpd_resp_sendstr(req, json_response);
-	return ESP_OK;
-}
-
-static esp_err_t debug_record_post_handler(httpd_req_t *req) {
-	set_cors_headers(req);
-	char buf[64] = { 0 };
-	int ret, total_length = 0;
-
-	do {
-		ret = httpd_req_recv(req, buf + total_length, sizeof(buf) - total_length - 1);
-		if (ret == HTTPD_SOCK_ERR_TIMEOUT) {
-			continue;
-		}
-		if (ret < 0) {
-			ESP_LOGE(TAG, "Error receiving data! (status = %d)", ret);
-			return ESP_FAIL;
-		}
-		total_length += ret;
-		buf[total_length] = '\0';
-	} while (ret >= sizeof(buf) - total_length);
-
-	cJSON *json = cJSON_Parse(buf);
-	if (!json) {
-		httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid JSON");
-		return ESP_FAIL;
-	}
-
-	const cJSON *duration_json = cJSON_GetObjectItemCaseSensitive(json, "duration_ms");
-	if (!cJSON_IsNumber(duration_json)) {
-		cJSON_Delete(json);
-		httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "duration_ms (int) is required");
-		return ESP_FAIL;
-	}
-	int duration_ms = duration_json->valueint;
-	cJSON_Delete(json);
-
-	if (duration_ms <= 0 || duration_ms > AUDIO_DEBUG_MAX_RECORD_MS) {
-		httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "duration_ms out of range (1..10000)");
-		return ESP_FAIL;
-	}
-
-	esp_err_t err = audio_debug_start_recording((uint32_t)duration_ms);
-	if (err == ESP_ERR_INVALID_STATE) {
-		/* HTTPD_409_CONFLICT does not exist in esp_http_server's err code
-		 * enum - set the status line by hand. */
-		httpd_resp_set_status(req, "409 Conflict");
-		httpd_resp_set_type(req, "application/json");
-		httpd_resp_sendstr(req, "{\"error\":\"recording or FSM already busy\"}");
-		return ESP_OK;
-	}
-	if (err != ESP_OK) {
-		httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Failed to start recording");
-		return err;
-	}
-
-	httpd_resp_set_type(req, "application/json");
-	httpd_resp_sendstr(req, "{\"status\":\"recording\"}");
-	return ESP_OK;
-}
-
-static esp_err_t debug_record_status_get_handler(httpd_req_t *req) {
-	set_cors_headers(req);
-	bool recording = (audio_debug_get_state() == AUDIO_DEBUG_STATE_RECORDING);
-	httpd_resp_set_type(req, "application/json");
-	httpd_resp_sendstr(req, recording ? "{\"state\":\"recording\"}" : "{\"state\":\"idle\"}");
-	return ESP_OK;
-}
-
-static esp_err_t debug_recording_get_handler(httpd_req_t *req) {
-	set_cors_headers(req);
-
-	const int16_t *pcm = NULL;
-	size_t samples = 0;
-	esp_err_t err = audio_debug_get_recording(&pcm, &samples);
-	if (err != ESP_OK) {
-		httpd_resp_send_404(req);
-		return ESP_OK;
-	}
-
-	uint8_t header[AUDIO_DEBUG_WAV_HEADER_SIZE];
-	size_t pcm_bytes = samples * sizeof(int16_t);
-	audio_debug_build_wav_header(header, (uint32_t)pcm_bytes, AUDIO_SAMPLE_RATE_HZ, AUDIO_CHANNELS, AUDIO_BITS_PER_SAMPLE);
-
-	httpd_resp_set_type(req, "audio/wav");
-	httpd_resp_send_chunk(req, (const char *)header, sizeof(header));
-	httpd_resp_send_chunk(req, (const char *)pcm, pcm_bytes);
-	httpd_resp_send_chunk(req, NULL, 0);
-	return ESP_OK;
-}
-
-static esp_err_t debug_play_recording_post_handler(httpd_req_t *req) {
-	set_cors_headers(req);
-
-	const int16_t *pcm = NULL;
-	size_t samples = 0;
-	if (audio_debug_get_recording(&pcm, &samples) != ESP_OK) {
-		httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "No recording available yet");
-		return ESP_FAIL;
-	}
-
-	BaseType_t ok = xTaskCreate(debug_play_recording_task, "debug_play_rec", 4096, NULL, 5, NULL);
-	if (ok != pdPASS) {
-		httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Failed to start playback task");
-		return ESP_FAIL;
-	}
-
-	httpd_resp_set_type(req, "application/json");
-	httpd_resp_sendstr(req, "{\"status\":\"playing\"}");
-	return ESP_OK;
-}
-
-static esp_err_t debug_play_wav_post_handler(httpd_req_t *req) {
-	set_cors_headers(req);
-
-	if (req->content_len <= 0 || req->content_len > DEBUG_PLAY_WAV_MAX_BYTES) {
-		httpd_resp_send_err(req, HTTPD_413_CONTENT_TOO_LARGE, "WAV file too large (max 2 MB)");
-		return ESP_FAIL;
-	}
-
-	size_t total_len = (size_t)req->content_len;
-	uint8_t *wav_buf = heap_caps_malloc(total_len, MALLOC_CAP_SPIRAM);
-	if (wav_buf == NULL) {
-		httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Out of memory receiving WAV upload");
-		return ESP_FAIL;
-	}
-
-	size_t received = 0;
-	while (received < total_len) {
-		int ret = httpd_req_recv(req, (char *)wav_buf + received, total_len - received);
-		if (ret == HTTPD_SOCK_ERR_TIMEOUT) {
-			continue;
-		}
-		if (ret <= 0) {
-			ESP_LOGE(TAG, "Error receiving WAV upload (status = %d)", ret);
-			free(wav_buf);
-			return ESP_FAIL;
-		}
-		received += (size_t)ret;
-	}
-
-	debug_play_wav_task_arg_t *task_arg = malloc(sizeof(debug_play_wav_task_arg_t));
-	if (task_arg == NULL) {
-		free(wav_buf);
-		httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Out of memory");
-		return ESP_FAIL;
-	}
-	task_arg->wav_buf = wav_buf;
-	task_arg->wav_len = total_len;
-
-	BaseType_t ok = xTaskCreate(debug_play_wav_task, "debug_play_wav", 4096, task_arg, 5, NULL);
-	if (ok != pdPASS) {
-		free(wav_buf);
-		free(task_arg);
-		httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Failed to start playback task");
-		return ESP_FAIL;
-	}
-
-	httpd_resp_set_type(req, "application/json");
-	httpd_resp_sendstr(req, "{\"status\":\"playing\"}");
-	return ESP_OK;
-}
-
-static esp_err_t debug_send_prompt_post_handler(httpd_req_t *req) {
-	set_cors_headers(req);
-
-	esp_err_t err = audio_debug_send_recording_as_prompt();
-	if (err == ESP_ERR_INVALID_STATE) {
-		httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "No recording available, or a send is already in progress");
-		return ESP_FAIL;
-	}
-	if (err != ESP_OK) {
-		httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Failed to start prompt send");
-		return err;
-	}
-
-	httpd_resp_set_type(req, "application/json");
-	httpd_resp_sendstr(req, "{\"status\":\"sending\"}");
-	return ESP_OK;
-}
-
-static esp_err_t debug_prompt_status_get_handler(httpd_req_t *req) {
-	set_cors_headers(req);
-
-	const char *state_str;
-	switch (audio_debug_get_prompt_state()) {
-	case AUDIO_DEBUG_PROMPT_SENDING: state_str = "sending"; break;
-	case AUDIO_DEBUG_PROMPT_DONE:    state_str = "done";    break;
-	case AUDIO_DEBUG_PROMPT_ERROR:   state_str = "error";   break;
-	case AUDIO_DEBUG_PROMPT_IDLE:
-	default:                         state_str = "idle";    break;
-	}
-
-	char json_response[32];
-	snprintf(json_response, sizeof(json_response), "{\"state\":\"%s\"}", state_str);
-	httpd_resp_set_type(req, "application/json");
-	httpd_resp_sendstr(req, json_response);
-	return ESP_OK;
-}
-
-static esp_err_t debug_prompt_response_get_handler(httpd_req_t *req) {
-	set_cors_headers(req);
-
-	const int16_t *pcm = NULL;
-	size_t samples = 0;
-	esp_err_t err = audio_debug_get_last_response(&pcm, &samples);
-	if (err != ESP_OK) {
-		httpd_resp_send_404(req);
-		return ESP_OK;
-	}
-
-	uint8_t header[AUDIO_DEBUG_WAV_HEADER_SIZE];
-	size_t pcm_bytes = samples * sizeof(int16_t);
-	audio_debug_build_wav_header(header, (uint32_t)pcm_bytes, AUDIO_SAMPLE_RATE_HZ, AUDIO_CHANNELS, AUDIO_BITS_PER_SAMPLE);
-
-	httpd_resp_set_type(req, "audio/wav");
-	httpd_resp_send_chunk(req, (const char *)header, sizeof(header));
-	httpd_resp_send_chunk(req, (const char *)pcm, pcm_bytes);
-	httpd_resp_send_chunk(req, NULL, 0);
-	return ESP_OK;
 }
 
