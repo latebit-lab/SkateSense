@@ -40,11 +40,11 @@ LABELS = {
 state = {
     "state": "IDLE", "session": False, "rider": "", "trick": "ollie", "obstacle": "flat",
     "pending": None, "calibrating": False, "storage_ok": True, "total": 0, "last_id": 0, "next_id": 1,
-    "rev": 0, "dead": 0, "unsaved": 0, "autosave": 20, "ram_max": 100, "file_bytes": 0, "fs_total": 1769472, "fs_used": 8192,
+    "rev": 0, "dead": 0, "file_bytes": 0, "fs_total": 1769472, "fs_used": 8192,
     "thr": {"gyro_dps": 500, "acc_g": 4.0, "hold_ms": 20}, "imu": {"ok": True, "samples": 0},
     "notice": {"seq": 0, "level": "info", "msg": ""},
 }
-samples = []          # [id, trick, quality, rider, t_unix_ms, peak_gyro, peak_acc, obstacle, unsaved]
+samples = []          # [id, trick, quality, rider, t_unix_ms, peak_gyro, peak_acc, obstacle]
 capture = None        # list of [6] rows (full 500)
 capture_seq = 0
 clients = set()
@@ -80,17 +80,6 @@ def make_capture():
                         "peak_gyro": round(peak_g), "peak_acc": round(peak_a, 2), "trigger": "gyro"}
     state["state"] = "PENDING_LABEL"
     state["_since"] = time.time()
-
-
-def flush(why):
-    n = state["unsaved"]
-    for s in samples:
-        if s[8]:
-            s[8] = 0
-            state["file_bytes"] += 6050
-            state["fs_used"] += 6050
-    state.update(unsaved=0, rev=state["rev"] + 1)
-    notice(f"Stored {n} samples to flash ({why})")
 
 
 def counts():
@@ -148,46 +137,34 @@ def handle_cmd(m):
         state.update(session=False, state="IDLE", pending=None)
         capture = None
         notice("Session stopped")
-        flush("session end")
     elif cmd == "select_trick":
         state["trick"] = m["trick"]
     elif cmd == "label" and state["pending"]:
         sid = state["next_id"]
         samples.append([sid, state["trick"], m["quality"], state["rider"], int(time.time() * 1000),
-                        state["pending"]["peak_gyro"], state["pending"]["peak_acc"], state["obstacle"], 1])
-        state["unsaved"] += 1
+                        state["pending"]["peak_gyro"], state["pending"]["peak_acc"], state["obstacle"]])
         state.update(next_id=sid + 1, last_id=sid, total=len(samples), rev=state["rev"] + 1,
                      state="ARMED", pending=None, file_bytes=state["file_bytes"] + 6050,
                      fs_used=state["fs_used"] + 6050)
         capture = None
-        notice(f"Saved #{sid} {state['trick']} / {m['quality']} ({state['unsaved']} unsaved)")
-        if state["unsaved"] >= state["autosave"]:
-            flush("auto-save")
+        notice(f"Saved #{sid} {state['trick']} / {m['quality']}")
     elif cmd == "skip" and state["pending"]:
         state.update(state="ARMED", pending=None)
         capture = None
         notice("Capture discarded (skipped)")
     elif cmd in ("undo", "delete") and samples:
         sid = m.get("id", samples[-1][0])
-        state["unsaved"] -= sum(1 for s in samples if s[0] == sid and s[8])
         samples[:] = [s for s in samples if s[0] != sid]
         state.update(total=len(samples), last_id=samples[-1][0] if samples else 0, rev=state["rev"] + 1)
         notice(f"Deleted #{sid}")
     elif cmd == "set_thresholds":
         state["thr"] = {"gyro_dps": m["gyro_dps"], "acc_g": m["acc_g"], "hold_ms": m.get("hold_ms", 20)}
         notice("Thresholds saved")
-    elif cmd == "flush":
-        flush("manual") if state["unsaved"] else notice("Nothing to store - all samples are on flash")
-    elif cmd == "set_autosave":
-        state["autosave"] = int(m["every"])
-        notice(f"Auto-save after {state['autosave']} samples")
-        if state["unsaved"] >= state["autosave"]:
-            flush("auto-save")
     elif cmd == "calibrate":
         notice("Calibrated: mount +Z")
     elif cmd == "clear_all":
         samples.clear()
-        state.update(total=0, last_id=0, next_id=1, unsaved=0, rev=state["rev"] + 1, file_bytes=0, fs_used=8192)
+        state.update(total=0, last_id=0, next_id=1, rev=state["rev"] + 1, file_bytes=0, fs_used=8192)
         notice("Dataset cleared, ids restart at 1", "warn")
     elif cmd and cmd.startswith("label_"):
         cat, name = m.get("cat"), m.get("name")
@@ -298,8 +275,8 @@ async def main():
         LABELS["obstacle"] += ["pyramid", "quarter"]
         state.update(session=True, rider="Ann", trick="kickflip", obstacle="pyramid")
         samples.extend([[i, LABELS["trick"][i % 6], LABELS["quality"][i % 4], "Ann", int(time.time() * 1000) - i * 60000,
-                         700, 4.2, LABELS["obstacle"][i % 3], 1 if i > 9 else 0] for i in range(1, 13)])
-        state.update(total=len(samples), last_id=12, next_id=13, rev=1, file_bytes=9 * 6050, fs_used=9 * 6050 + 8192, unsaved=3)
+                         700, 4.2, LABELS["obstacle"][i % 3]] for i in range(1, 13)])
+        state.update(total=len(samples), last_id=12, next_id=13, rev=1, file_bytes=12 * 6050, fs_used=12 * 6050 + 8192)
         make_capture()
     async with websockets.serve(ws_handler, "0.0.0.0", args.port, process_request=process_request):
         print(f"Mock SkateSense on http://localhost:{args.port}/")

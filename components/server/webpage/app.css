@@ -286,29 +286,6 @@ table.list td:nth-child(4) { max-width: 70px; overflow: hidden; text-overflow: e
   cursor: pointer;
 }
 
-/* --- Unsaved samples (RAM only) --- */
-.badge {
-  display: inline-block;
-  min-width: 20px;
-  margin-left: 6px;
-  padding: 0 6px;
-  border-radius: 10px;
-  background: var(--warn);
-  color: #000;
-  font-size: 0.75rem;
-  font-weight: 700;
-  line-height: 1.6;
-}
-.unsaved {
-  margin-top: 14px;
-  padding: 10px 12px;
-  border: 1px solid var(--warn);
-  border-radius: 12px;
-  color: var(--warn);
-}
-.unsaved .btn { margin-top: 8px; }
-tr.unsaved-row td:first-child { box-shadow: inset 3px 0 0 var(--warn); }
-
 /* --- Dataset stats --- */
 .stats { display: grid; grid-template-columns: repeat(3, 1fr); text-align: center; gap: 6px; }
 .stats b { display: block; font-size: 1.6rem; color: var(--accent); }

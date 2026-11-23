@@ -9,25 +9,6 @@ menu "SkateSense recorder"
             seconds, so a forgotten capture does not block new triggers.
             Set 0 to wait for a label (or Skip) indefinitely.
 
-    config RECORDER_AUTOSAVE_EVERY
-        int "Default auto-save: store to flash after N labelled samples"
-        range 1 300
-        default 20
-        help
-            Labelled samples are kept in PSRAM and written to flash in
-            batches: automatically after this many unsaved samples, at the
-            end of a session, before a restart from the web app, or with
-            "Store to flash". Adjustable in the web app (persisted in NVS).
-            Unsaved samples are lost if the board resets (slam, brownout).
-
-    config RECORDER_RAM_MAX_SAMPLES
-        int "Maximum unsaved samples kept in PSRAM"
-        range 10 300
-        default 100
-        help
-            About 7 KB of PSRAM each. When the buffer is full (e.g. because
-            storing to flash keeps failing), new labels are refused.
-
     config RECORDER_MAX_SAMPLES
         int "Maximum number of samples in the dataset index"
         range 100 20000

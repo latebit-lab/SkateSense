@@ -43,7 +43,6 @@
 static const char TAG[] = "recorder";
 
 #define NVS_KEY_NEXT_ID			"rec_next_id"
-#define NVS_KEY_AUTOSAVE		"rec_autosave"
 #define META_CAP				(REC_META_MAX + 1)
 #define LOOP_TIMEOUT_MS			500
 #define INDEX_INITIAL_CAP		64
@@ -69,11 +68,6 @@ typedef struct {
 	label_name_t trick;
 	label_name_t quality;
 	label_name_t obstacle;
-	// Unsaved sample (only in RAM) when ram_cap != NULL: the capture and its
-	// metadata JSON wait for the next flush; offset/length are 0.
-	capture_t *ram_cap;
-	char *ram_meta;
-	uint16_t ram_meta_len;
 } rec_entry_t;
 
 // Records written before obstacles existed have no "obstacle" key; all of
@@ -90,11 +84,6 @@ static capture_t *s_pending;
 static int64_t s_pending_since_us;
 static recorder_event_cb_t s_cb;
 static void *s_cb_ctx;
-
-// ---- recorder_flush_sync() handshake ---------------------------------------
-static SemaphoreHandle_t s_flush_api;	// one synchronous caller at a time
-static SemaphoreHandle_t s_flush_done;	// given by recorder_task after REC_CMD_FLUSH_SYNC
-static esp_err_t s_flush_result;		// written by recorder_task before the give
 
 // ---- recorder_task (and recorder_init before the task starts) only --------
 static QueueHandle_t s_capture_q;
@@ -426,122 +415,8 @@ static bool keep_rec_cb(const store_rec_hdr_t *h, const char *meta, void *arg)
 	return keep;
 }
 
-// ---------------------------------------------------------------------------
-// RAM buffer of unsaved samples
-// ---------------------------------------------------------------------------
-
-/** Releases the RAM copy of an entry. Caller holds the mutex. */
-static void free_ram_locked(rec_entry_t *e)
-{
-	if (e->ram_cap != NULL)
-	{
-		imu_capture_free(e->ram_cap);
-		heap_caps_free(e->ram_meta);
-		e->ram_cap = NULL;
-		e->ram_meta = NULL;
-		e->ram_meta_len = 0;
-		s_st.unsaved--;
-	}
-}
-
-static void save_next_id(void)
-{
-	lock();
-	const uint32_t next_id = s_st.next_id;
-	unlock();
-	esp_err_t err = nvs_save_data(NVS_KEY_NEXT_ID, &next_id, sizeof(next_id));
-	if (err != ESP_OK)
-	{
-		// Not fatal: on boot next_id is max(NVS, highest id in the file) + 1.
-		ESP_LOGW(TAG, "Saving next id to NVS failed: %s", esp_err_to_name(err));
-	}
-}
-
-/**
- * Appends every unsaved sample to dataset.bin (in id order) and releases its
- * RAM. Stops at the first write error; the remaining samples stay in RAM.
- * @param why  shown in the notice ("auto-save", "session end", ...); NULL = silent
- */
-static esp_err_t flush_ram(const char *why)
-{
-	lock();
-	const uint32_t todo = s_st.unsaved;
-	const bool storage_ok = s_st.storage_ok;
-	unlock();
-	if (todo == 0)
-	{
-		return ESP_OK;
-	}
-	if (!storage_ok)
-	{
-		notice(REC_NOTICE_ERROR, "Storage not mounted - %u samples only in RAM", (unsigned)todo);
-		return ESP_ERR_INVALID_STATE;
-	}
-
-	const int64_t t0 = esp_timer_get_time();
-	esp_err_t err = ESP_OK;
-	uint32_t stored = 0;
-	// Only recorder_task mutates the index, so walking it without holding the
-	// mutex across the (slow) flash writes is safe; readers lock per access.
-	for (size_t i = 0; i < s_count; i++)
-	{
-		rec_entry_t *e = &s_entries[i];
-		if (e->ram_cap == NULL)
-		{
-			continue;
-		}
-		lock();
-		const size_t file_bytes = s_st.file_bytes;
-		unlock();
-		size_t len = 0;
-		// imu_sample_t is int16[6] and the ESP32 is little-endian, so the capture
-		// buffer already has the documented on-disk layout.
-		err = store_append_record(STORE_REC_SAMPLE, e->id, e->ram_meta, e->ram_meta_len, e->ram_cap->data,
-								  (size_t)e->ram_cap->len * sizeof(imu_sample_t), file_bytes, &len);
-		if (err != ESP_OK)
-		{
-			break;
-		}
-		lock();
-		e->offset = (uint32_t)file_bytes;
-		e->length = (uint32_t)len;
-		free_ram_locked(e);
-		s_st.file_bytes = file_bytes + len;
-		unlock();
-		stored++;
-	}
-
-	if (stored > 0)
-	{
-		save_next_id();
-		refresh_fs_info();
-		s_events |= REC_EVT_DATASET | REC_EVT_STATE;
-	}
-	ESP_LOGI(TAG, "Flush (%s): %u of %u samples stored in %lld ms | free internal %u B, PSRAM %u B",
-			why != NULL ? why : "silent", (unsigned)stored, (unsigned)todo,
-			(long long)((esp_timer_get_time() - t0) / 1000),
-			(unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
-	if (err != ESP_OK)
-	{
-		notice(REC_NOTICE_ERROR, "Storing to flash failed (full?) - %u samples still only in RAM", (unsigned)(todo - stored));
-	}
-	else if (why != NULL)
-	{
-		notice(REC_NOTICE_INFO, "Stored %u samples to flash (%s)", (unsigned)stored, why);
-	}
-	return err;
-}
-
 static esp_err_t compact(void)
 {
-	// The compaction rebuilds the index from the file: unsaved samples must
-	// be in the file first.
-	esp_err_t ferr = flush_ram(NULL);
-	if (ferr != ESP_OK)
-	{
-		return ferr;
-	}
-
 	lock();
 	const uint32_t dead = s_st.tombstones;
 	size_t live_bytes = 0;
@@ -777,7 +652,6 @@ static void cmd_session_stop(void)
 	discard_pending("session stopped");
 	set_state(REC_STATE_IDLE);
 	notice(REC_NOTICE_INFO, "Session stopped");
-	flush_ram("session end");
 }
 
 static void cmd_select_trick(const char *trick)
@@ -809,10 +683,9 @@ static void cmd_label(const char *quality)
 	strlcpy(e.rider, s_st.rider, sizeof(e.rider));
 	copy_name(e.trick, s_st.trick);
 	copy_name(e.obstacle, s_st.obstacle);
+	const size_t file_bytes = s_st.file_bytes;
 	const bool storage_ok = s_st.storage_ok;
 	const bool room = ensure_capacity_locked();
-	const bool ram_full = s_st.unsaved >= CONFIG_RECORDER_RAM_MAX_SAMPLES;
-	const uint16_t autosave_every = s_st.autosave_every;
 	unlock();
 
 	if (cap == NULL)
@@ -830,11 +703,6 @@ static void cmd_label(const char *quality)
 		notice(REC_NOTICE_ERROR, "Dataset index full (%d) - export and clear", CONFIG_RECORDER_MAX_SAMPLES);
 		return;
 	}
-	if (ram_full)
-	{
-		notice(REC_NOTICE_ERROR, "RAM buffer full (%d unsaved) - store to flash first", CONFIG_RECORDER_RAM_MAX_SAMPLES);
-		return;
-	}
 
 	copy_name(e.quality, quality);
 	e.t_unix_ms = cap->trigger_uptime_us / 1000 + s_unix_offset_ms;
@@ -842,38 +710,45 @@ static void cmd_label(const char *quality)
 	e.peak_acc_g = cap->peak_acc_g;
 
 	const size_t meta_len = build_meta(&e, cap);
-	char *meta = (meta_len > 0) ? heap_caps_malloc(meta_len + 1, MALLOC_CAP_SPIRAM) : NULL;
-	if (meta == NULL)
+	if (meta_len == 0)
 	{
 		notice(REC_NOTICE_ERROR, "Could not encode sample #%u", (unsigned)e.id);
 		return;
 	}
-	memcpy(meta, s_meta, meta_len + 1);
-
-	// The sample stays in RAM (the capture buffer is kept as is) until the
-	// next flush; no flash write here.
-	e.ram_cap = cap;
-	e.ram_meta = meta;
-	e.ram_meta_len = (uint16_t)meta_len;
+	// imu_sample_t is int16[6] and the ESP32 is little-endian, so the capture
+	// buffer already has the documented on-disk layout.
+	size_t len = 0;
+	if (store_append_record(STORE_REC_SAMPLE, e.id, s_meta, meta_len, cap->data,
+							(size_t)cap->len * sizeof(imu_sample_t), file_bytes, &len) != ESP_OK)
+	{
+		notice(REC_NOTICE_ERROR, "Storage full? Sample not saved - export + clear, or Skip");
+		return;
+	}
+	e.offset = (uint32_t)file_bytes;
+	e.length = (uint32_t)len;
 
 	lock();
 	s_entries[s_count++] = e;
-	s_st.unsaved++;
+	s_st.file_bytes = file_bytes + len;
 	s_st.next_id = e.id + 1;
 	s_st.dataset_rev++;
 	update_totals_locked();
 	s_pending = NULL;
-	const uint32_t unsaved = s_st.unsaved;
+	const uint32_t next_id = s_st.next_id;
 	unlock();
 
+	imu_capture_free(cap);
 	set_state(REC_STATE_ARMED);
 	s_events |= REC_EVT_DATASET;
-	notice(REC_NOTICE_INFO, "Saved #%u %s / %s (%u unsaved)", (unsigned)e.id, e.trick, e.quality, (unsigned)unsaved);
 
-	if (unsaved >= autosave_every)
+	esp_err_t err = nvs_save_data(NVS_KEY_NEXT_ID, &next_id, sizeof(next_id));
+	if (err != ESP_OK)
 	{
-		flush_ram("auto-save");
+		// Not fatal: on boot next_id is max(NVS, highest id in the file) + 1.
+		ESP_LOGW(TAG, "Saving next id to NVS failed: %s", esp_err_to_name(err));
 	}
+	refresh_fs_info();
+	notice(REC_NOTICE_INFO, "Saved #%u %s / %s", (unsigned)e.id, e.trick, e.quality);
 }
 
 static void cmd_skip(void)
@@ -895,18 +770,6 @@ static void delete_record(int idx, const char *verb)
 	lock();
 	const rec_entry_t e = s_entries[idx];
 	const size_t file_bytes = s_st.file_bytes;
-	if (e.ram_cap != NULL)
-	{
-		// Unsaved: only in RAM, nothing to do on flash.
-		free_ram_locked(&s_entries[idx]);
-		remove_entry_locked(idx);
-		s_st.dataset_rev++;
-		update_totals_locked();
-		unlock();
-		s_events |= REC_EVT_DATASET;
-		notice(REC_NOTICE_INFO, "%s #%u %s / %s", verb, (unsigned)e.id, e.trick, e.quality);
-		return;
-	}
 	unlock();
 
 	esp_err_t err;
@@ -1033,10 +896,6 @@ static void cmd_clear_all(void)
 	}
 	lock();
 	const uint32_t removed = (uint32_t)s_count;
-	for (size_t i = 0; i < s_count; i++)
-	{
-		free_ram_locked(&s_entries[i]);
-	}
 	s_count = 0;
 	s_st.file_bytes = 0;
 	s_st.tombstones = 0;
@@ -1044,7 +903,13 @@ static void cmd_clear_all(void)
 	s_st.dataset_rev++;
 	update_totals_locked();
 	unlock();
-	save_next_id();
+	const uint32_t next_id = 1;
+	err = nvs_save_data(NVS_KEY_NEXT_ID, &next_id, sizeof(next_id));
+	if (err != ESP_OK)
+	{
+		// Not fatal for this boot; after a reboot the counter would continue from NVS.
+		ESP_LOGW(TAG, "Resetting the id counter in NVS failed: %s", esp_err_to_name(err));
+	}
 	s_events |= REC_EVT_DATASET;
 	refresh_fs_info();
 	notice(REC_NOTICE_WARN, "Dataset cleared (%u samples removed), ids restart at 1", (unsigned)removed);
@@ -1141,40 +1006,6 @@ static void handle_cmd(const recorder_cmd_t *cmd)
 			break;
 		}
 		case REC_CMD_CLEAR_ALL:			cmd_clear_all(); break;
-		case REC_CMD_FLUSH:
-		{
-			lock();
-			const uint32_t unsaved = s_st.unsaved;
-			unlock();
-			if (unsaved == 0) notice(REC_NOTICE_INFO, "Nothing to store - all samples are on flash");
-			else flush_ram("manual");
-			break;
-		}
-		case REC_CMD_FLUSH_SYNC:
-			s_flush_result = flush_ram("before restart");
-			xSemaphoreGive(s_flush_done);
-			break;
-		case REC_CMD_SET_AUTOSAVE:
-		{
-			const uint16_t n = cmd->autosave_every;
-			if (n < 1 || n > CONFIG_RECORDER_RAM_MAX_SAMPLES)
-			{
-				notice(REC_NOTICE_ERROR, "Auto-save must be 1-%d samples", CONFIG_RECORDER_RAM_MAX_SAMPLES);
-				break;
-			}
-			lock();
-			s_st.autosave_every = n;
-			const bool due = s_st.unsaved >= n;
-			unlock();
-			esp_err_t err = nvs_save_data(NVS_KEY_AUTOSAVE, &n, sizeof(n));
-			notice(err == ESP_OK ? REC_NOTICE_INFO : REC_NOTICE_WARN, "Auto-save after %u samples%s",
-					(unsigned)n, err == ESP_OK ? "" : " (not saved in NVS)");
-			if (due)
-			{
-				flush_ram("auto-save");
-			}
-			break;
-		}
 		case REC_CMD_LABEL_ADD:
 		case REC_CMD_LABEL_REMOVE:
 		case REC_CMD_LABEL_REORDER:
@@ -1246,10 +1077,7 @@ esp_err_t recorder_init(QueueHandle_t capture_q)
 	s_data = heap_caps_malloc(REC_DATA_MAX, MALLOC_CAP_SPIRAM);
 	s_entries = heap_caps_malloc(INDEX_INITIAL_CAP * sizeof(rec_entry_t), MALLOC_CAP_SPIRAM);
 	s_cap = INDEX_INITIAL_CAP;
-	s_flush_api = xSemaphoreCreateMutex();
-	s_flush_done = xSemaphoreCreateBinary();
-	if (s_mutex == NULL || s_cmd_q == NULL || s_qset == NULL || s_meta == NULL || s_data == NULL || s_entries == NULL ||
-		s_flush_api == NULL || s_flush_done == NULL)
+	if (s_mutex == NULL || s_cmd_q == NULL || s_qset == NULL || s_meta == NULL || s_data == NULL || s_entries == NULL)
 	{
 		ESP_LOGE(TAG, "Out of memory");
 		return ESP_ERR_NO_MEM;
@@ -1273,17 +1101,6 @@ esp_err_t recorder_init(QueueHandle_t capture_q)
 	copy_name(s_st.obstacle, first);
 	s_st.state = REC_STATE_IDLE;
 	imu_set_capture_enabled(false);
-
-	uint16_t autosave = CONFIG_RECORDER_AUTOSAVE_EVERY;
-	if (nvs_load_data(NVS_KEY_AUTOSAVE, &autosave, sizeof(autosave)) != ESP_OK ||
-		autosave < 1 || autosave > CONFIG_RECORDER_RAM_MAX_SAMPLES)
-	{
-		autosave = (CONFIG_RECORDER_AUTOSAVE_EVERY <= CONFIG_RECORDER_RAM_MAX_SAMPLES) ? CONFIG_RECORDER_AUTOSAVE_EVERY
-																						 : CONFIG_RECORDER_RAM_MAX_SAMPLES;
-	}
-	s_st.autosave_every = autosave;
-	s_st.ram_max = CONFIG_RECORDER_RAM_MAX_SAMPLES;
-	ESP_LOGI(TAG, "Auto-save after %u samples (RAM buffer %d)", (unsigned)autosave, CONFIG_RECORDER_RAM_MAX_SAMPLES);
 
 	uint32_t next_id = 1;
 	err = nvs_load_data(NVS_KEY_NEXT_ID, &next_id, sizeof(next_id));
@@ -1356,23 +1173,6 @@ esp_err_t recorder_post(const recorder_cmd_t *cmd, TickType_t wait)
 	return (xQueueSend(s_cmd_q, cmd, wait) == pdTRUE) ? ESP_OK : ESP_ERR_TIMEOUT;
 }
 
-esp_err_t recorder_flush_sync(TickType_t wait)
-{
-	if (s_flush_api == NULL || xSemaphoreTake(s_flush_api, wait) != pdTRUE)
-	{
-		return ESP_ERR_TIMEOUT;
-	}
-	xSemaphoreTake(s_flush_done, 0);	// clear a give left over from a timed-out call
-	const recorder_cmd_t cmd = { .type = REC_CMD_FLUSH_SYNC };
-	esp_err_t err = recorder_post(&cmd, wait);
-	if (err == ESP_OK)
-	{
-		err = (xSemaphoreTake(s_flush_done, wait) == pdTRUE) ? s_flush_result : ESP_ERR_TIMEOUT;
-	}
-	xSemaphoreGive(s_flush_api);
-	return err;
-}
-
 void recorder_set_event_cb(recorder_event_cb_t cb, void *ctx)
 {
 	lock();
@@ -1425,7 +1225,6 @@ esp_err_t recorder_list_samples(recorder_sample_info_t **out, size_t *count)
 				memcpy(o->trick, e->trick, sizeof(o->trick));
 				memcpy(o->quality, e->quality, sizeof(o->quality));
 				memcpy(o->obstacle, e->obstacle, sizeof(o->obstacle));
-				o->unsaved = (e->ram_cap != NULL);
 			}
 		}
 	}
@@ -1526,37 +1325,11 @@ esp_err_t recorder_export_snapshot(recorder_export_entry_t **out, size_t *count)
 esp_err_t recorder_read_record(const recorder_export_entry_t *entry, char *meta, size_t meta_cap,
 								uint8_t *data, size_t data_cap, size_t *data_len)
 {
-	// Look the sample up by id now: since the snapshot it may have been
-	// deleted, or stored from RAM to flash (new offset).
-	lock();
-	const int idx = find_entry_locked(entry->id);
-	if (idx < 0)
-	{
-		unlock();
-		return ESP_ERR_NOT_FOUND;
-	}
-	const rec_entry_t *e = &s_entries[idx];
-	if (e->ram_cap != NULL)
-	{
-		const size_t bytes = (size_t)e->ram_cap->len * sizeof(imu_sample_t);
-		const bool fits = (size_t)e->ram_meta_len + 1 <= meta_cap && bytes <= data_cap;
-		if (fits)
-		{
-			memcpy(meta, e->ram_meta, (size_t)e->ram_meta_len + 1);
-			memcpy(data, e->ram_cap->data, bytes);
-			*data_len = bytes;
-		}
-		unlock();
-		return fits ? ESP_OK : ESP_ERR_INVALID_SIZE;
-	}
-	const uint32_t offset = e->offset;
-	unlock();
-
-	// No recorder lock for the flash read: esp_littlefs serializes file
-	// access, and the record is verified (CRC, id) in case the file was
-	// compacted meanwhile.
+	// No recorder lock needed: esp_littlefs serializes file access, and the
+	// record is verified (CRC, id) in case it was deleted or the file was
+	// compacted since the snapshot.
 	store_rec_hdr_t h;
-	esp_err_t err = store_read_record(offset, &h, meta, meta_cap, data, data_cap);
+	esp_err_t err = store_read_record(entry->offset, &h, meta, meta_cap, data, data_cap);
 	if (err != ESP_OK || h.type != STORE_REC_SAMPLE || h.id != entry->id)
 	{
 		return ESP_ERR_NOT_FOUND;

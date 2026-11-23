@@ -23,7 +23,6 @@
 #include "esp_partition.h"
 #include "esp_heap_caps.h"
 #include "skate_api.h"
-#include "recorder.h"
 #include <stdlib.h>
 
 nvs_network_data_t network_data;
@@ -142,11 +141,6 @@ static void http_server_monitor(void *parameter)
 
 				case HTTP_MSG_FIRMWARE_UPDATE_SUCCESSFUL:
 					ESP_LOGI(TAG, "HTTP_MSG_OTA_UPDATE_SUCCESSFUL");
-					// SkateSense: store samples that are only in RAM before the reboot.
-					if (recorder_flush_sync(pdMS_TO_TICKS(15000)) != ESP_OK)
-					{
-						ESP_LOGW(TAG, "Storing unsaved samples before the OTA reboot failed");
-					}
 					g_fw_update_status = OTA_UPDATE_SUCCESSFUL;
 					http_server_fw_update_reset_timer();
 

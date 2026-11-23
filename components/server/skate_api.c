@@ -44,7 +44,6 @@ static const char TAG[] = "skate_api";
 #define POST_TIMEOUT_MS			200
 #define EXPORT_CHUNK_SIZE		4096
 #define RESTART_DELAY_US		1000000
-#define RESTART_FLUSH_TIMEOUT_MS	15000		// up to ~100 unsaved samples
 
 // Set once: s_live_q in skate_api_init() (before the server starts),
 // s_bcast_task in skate_api_register() before any event can reach it.
@@ -267,8 +266,6 @@ static void build_state(sb_t *sb)
 			  st.calibrating ? "true" : "false", st.storage_ok ? "true" : "false", st.total, st.last_id,
 			  st.next_id, st.dataset_rev, st.tombstones,
 			  (unsigned)st.file_bytes, (unsigned)st.fs_total_bytes, (unsigned)st.fs_used_bytes);
-	sb_printf(sb, ",\"unsaved\":%" PRIu32 ",\"autosave\":%u,\"ram_max\":%u",
-			  st.unsaved, (unsigned)st.autosave_every, (unsigned)st.ram_max);
 
 	sb_printf(sb, ",\"counts\":[");
 	recorder_count_t *counts = heap_caps_malloc(COUNTS_MAX_ROWS * sizeof(recorder_count_t), MALLOC_CAP_SPIRAM);
@@ -348,7 +345,7 @@ static void build_samples(sb_t *sb)
 		sb_json_str(sb, it->rider);
 		sb_printf(sb, ",%" PRId64 ",%.0f,%.2f,", it->t_unix_ms, it->peak_gyro_dps, it->peak_acc_g);
 		sb_json_str(sb, it->obstacle);
-		sb_printf(sb, ",%d]", it->unsaved ? 1 : 0);
+		sb_printf(sb, "]");
 	}
 	sb_printf(sb, "]}");
 	free(items);
@@ -513,18 +510,6 @@ static const char *parse_recorder_cmd(const char *name, const cJSON *msg, record
 	if (strcmp(name, "skip") == 0)         { cmd->type = REC_CMD_SKIP; return NULL; }
 	if (strcmp(name, "undo") == 0)         { cmd->type = REC_CMD_UNDO_LAST; return NULL; }
 	if (strcmp(name, "calibrate") == 0)    { cmd->type = REC_CMD_CALIBRATE; return NULL; }
-	if (strcmp(name, "flush") == 0)        { cmd->type = REC_CMD_FLUSH; return NULL; }
-	if (strcmp(name, "set_autosave") == 0)
-	{
-		cmd->type = REC_CMD_SET_AUTOSAVE;
-		const cJSON *n = cJSON_GetObjectItemCaseSensitive(msg, "every");
-		if (!cJSON_IsNumber(n) || n->valuedouble < 1 || n->valuedouble > 65535)
-		{
-			return "set_autosave needs every (samples)";
-		}
-		cmd->autosave_every = (uint16_t)n->valuedouble;	// range checked by the recorder
-		return NULL;
-	}
 	if (strcmp(name, "compact") == 0)      { cmd->type = REC_CMD_COMPACT; return NULL; }
 	if (strcmp(name, "clear_all") == 0)    { cmd->type = REC_CMD_CLEAR_ALL; return NULL; }
 	if (strcmp(name, "select_trick") == 0)
@@ -1053,12 +1038,6 @@ static void restart_cb(void *arg)
 
 static esp_err_t restart_handler(httpd_req_t *req)
 {
-	// Unsaved samples live in RAM: store them before rebooting.
-	esp_err_t ferr = recorder_flush_sync(pdMS_TO_TICKS(RESTART_FLUSH_TIMEOUT_MS));
-	if (ferr != ESP_OK)
-	{
-		ESP_LOGW(TAG, "Storing unsaved samples before restart failed: %s", esp_err_to_name(ferr));
-	}
 	if (s_restart_timer == NULL)
 	{
 		const esp_timer_create_args_t args = {

@@ -14,14 +14,10 @@
  * Captures are only produced while ARMED (the recorder drives
  * imu_set_capture_enabled()); one arriving in any other state is freed.
  *
- * Storage: a labelled sample first stays in PSRAM ("unsaved", the dataset
- * is dirty) to spare flash writes. Unsaved samples are appended to
- * /data/dataset.bin on LittleFS (binary records: JSON metadata + raw int16
- * samples + CRC32, see dataset_store.h, fsync'ed) when their number reaches
- * the auto-save threshold, at the end of a session, on "Store to flash"
- * (REC_CMD_FLUSH) and before a restart (recorder_flush_sync()). Unsaved
- * samples are lost on a reset. Everything is indexed in PSRAM; the index
- * is rebuilt from the file on boot. Deletions of stored samples:
+ * Storage: each labelled sample is appended to /data/dataset.bin on
+ * LittleFS as a binary record (JSON metadata + raw int16 samples + CRC32,
+ * see dataset_store.h), fsync'ed before the label is acknowledged, and
+ * indexed in PSRAM; the index is rebuilt from the file on boot. Deletions:
  *  - the record at the end of the file (always the case for "undo" right
  *    after labelling) is removed by truncating the file;
  *  - any other record gets a tombstone record appended, and the file is
@@ -78,9 +74,6 @@ typedef enum {
 	REC_CMD_LABEL_REMOVE,
 	REC_CMD_LABEL_REORDER,		// new order of a whole category (drag & drop)
 	REC_CMD_LABEL_RESET,
-	REC_CMD_FLUSH,				// store unsaved samples to flash
-	REC_CMD_FLUSH_SYNC,			// same, used by recorder_flush_sync()
-	REC_CMD_SET_AUTOSAVE,		// auto-save threshold (samples)
 } rec_cmd_type_t;
 
 typedef struct {
@@ -94,7 +87,6 @@ typedef struct {
 		} session;						// SESSION_START
 		label_name_t name;				// SELECT_TRICK (trick), LABEL (quality)
 		uint32_t id;					// DELETE
-		uint16_t autosave_every;		// SET_AUTOSAVE
 		imu_thresholds_t thresholds;	// SET_THRESHOLDS
 		struct {
 			label_cat_t cat;
@@ -147,10 +139,7 @@ typedef struct {
 	uint32_t last_id;				// highest live id, 0 if none
 	uint32_t next_id;
 	uint32_t dataset_rev;			// incremented on every add/remove
-	uint32_t tombstones;			// dead records reclaimable by compaction
-	uint32_t unsaved;				// labelled samples only in RAM ("dirty")
-	uint16_t autosave_every;		// store to flash after this many unsaved samples
-	uint16_t ram_max;				// RAM buffer capacity (samples)
+	uint32_t tombstones;			// dead lines reclaimable by compaction
 	size_t file_bytes;
 	size_t fs_total_bytes;
 	size_t fs_used_bytes;
@@ -171,7 +160,6 @@ typedef struct {
 	label_name_t trick;
 	label_name_t quality;
 	label_name_t obstacle;
-	bool unsaved;					// still only in RAM
 } recorder_sample_info_t;
 
 /** Per (trick, quality) sample count. */
@@ -202,13 +190,6 @@ esp_err_t recorder_start(void);
 
 /** Posts a command for recorder_task. @return ESP_ERR_TIMEOUT if the queue stays full. */
 esp_err_t recorder_post(const recorder_cmd_t *cmd, TickType_t wait);
-
-/**
- * Stores all unsaved samples to flash and waits until recorder_task has done
- * it (e.g. before a restart). Must not be called from recorder_task.
- * @return ESP_OK, ESP_ERR_TIMEOUT, or the flash error.
- */
-esp_err_t recorder_flush_sync(TickType_t wait);
 
 /** Registers the (single) event listener, called from recorder_task. */
 void recorder_set_event_cb(recorder_event_cb_t cb, void *ctx);

@@ -12,7 +12,6 @@
  *   session_start {rider, trick, obstacle, unix_ms} | session_stop
  *   select_trick {trick} | label {quality} | skip | undo | delete {id}
  *   set_thresholds {gyro_dps, acc_g, hold_ms} | calibrate | compact | clear_all
- *   flush (store unsaved samples to flash) | set_autosave {every}
  *   label_add {cat, name} | label_remove {cat, name} | label_reorder {cat, names[]} | label_reset {cat}
  *   (cat = "trick" | "quality" | "obstacle")
  *

@@ -8,7 +8,7 @@ the skatepark. The result is a dataset for training a trick classifier in
 - Plain C, ESP-IDF **v6.1** + FreeRTOS, target **ESP32 (ESP32-WROVER, 4 MB flash, 4 MB PSRAM)**
 - MPU6050 at 200 Hz (DLPF 98 Hz, +-2000 dps, +-16 g), read from its FIFO on data-ready interrupts
 - Phone web app (offline, embedded in the firmware) over a WebSocket: live chart, labelling, dataset, settings
-- Dataset on LittleFS (`/data/dataset.bin`, binary records with CRC32). Labelled samples are buffered in PSRAM and stored in batches (auto-save every 20 by default, *Store to flash*, end of session) to spare flash writes
+- Dataset on LittleFS (`/data/dataset.bin`, binary records with CRC32), written with fsync before a label is acknowledged, so a slam that resets the board loses nothing
 - Export as one JSON file, then convert it to Edge Impulse CSVs with `tools/export_to_edge_impulse.py`
 
 ## Architecture
@@ -230,25 +230,6 @@ python3 tools/mock_device.py --port 8080 --pending    # http://localhost:8080/
 ```
 
 ## Storage details
-
-### Saving to flash (RAM buffer)
-
-A labelled sample first stays in PSRAM: it is in the list, the counters and
-the export right away, but not yet on flash. The Dataset tab shows the
-number of **unsaved** samples (also as a badge on the tab) and a
-**Store to flash** button. Unsaved samples are written automatically:
-
-- after **N** labelled samples (*Auto-save after (tricks)* in the Dataset tab, default 20,
-  stored in NVS; menuconfig `RECORDER_AUTOSAVE_EVERY`),
-- when the session is stopped,
-- before *Restart device* and before the reboot after an OTA update.
-
-Undo/delete of an unsaved sample only frees RAM. The buffer holds up to 100
-samples (`RECORDER_RAM_MAX_SAMPLES`, ~7 KB PSRAM each); when it is full (e.g. flash
-full), new labels are refused. **Unsaved samples are lost if the board resets**
-(hard slam on the battery, brownout, crash): lower *Auto-save after* if that matters.
-
-### File format
 
 `/data/dataset.bin`: an append-only sequence of binary records (format in
 [`components/recorder/dataset_store.h`](components/recorder/dataset_store.h)):
