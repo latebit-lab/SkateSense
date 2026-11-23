@@ -303,13 +303,14 @@ table.list td:nth-child(4) { max-width: 70px; overflow: hidden; text-overflow: e
 
 /* --- Labels editor --- */
 .label-cat { border-top: 1px solid var(--border); padding-top: 12px; margin-top: 12px; }
-.tiles { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 12px; }
+/* One tile per row, full width: grip | name | remove */
+.tiles { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 12px; }
 .tile {
   display: flex;
   align-items: center;
   gap: 6px;
-  min-height: 44px;
-  padding: 4px 4px 4px 10px;
+  min-height: 48px;
+  padding: 4px 4px 4px 12px;
   background: var(--panel);
   border: 1px solid #555;
   border-radius: 12px;
@@ -320,8 +321,8 @@ table.list td:nth-child(4) { max-width: 70px; overflow: hidden; text-overflow: e
   box-shadow: inset 2px 2px 5px rgba(255,255,255,0.08), inset -2px -2px 5px rgba(0,0,0,0.5);
   transition: transform 0.12s ease, box-shadow 0.12s ease;
 }
-.tile-grip { color: var(--muted); font-size: 1.1rem; line-height: 1; }
-.tile-name { font-weight: 500; white-space: nowrap; }
+.tile-grip { color: var(--muted); font-size: 1.2rem; line-height: 1; padding-right: 4px; }
+.tile-name { flex: 1; min-width: 0; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tile-rm {
   min-width: 34px;
   min-height: 34px;
@@ -343,7 +344,7 @@ table.list td:nth-child(4) { max-width: 70px; overflow: hidden; text-overflow: e
   cursor: grabbing;
   border-color: var(--accent);
   background: rgba(var(--accent-rgb), 0.25);
-  transform: scale(1.07);
+  transform: scale(1.02);
   box-shadow: 0 6px 18px rgba(0,0,0,0.6), 0 0 10px rgba(var(--accent-rgb), 0.6);
 }
 .label-add { display: flex; gap: 8px; align-items: center; }
