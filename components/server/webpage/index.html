@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Orio - Konfiguracja</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <div id="icon-sprite-container"></div>
+
+  <header>
+    <h1>Orio - Panel konfiguracji</h1>
+    <nav class="tabs">
+      <button class="tab-btn active" data-tab="network"><svg class="icon"><use href="#icon-wifi"></use></svg>Sieć Wi-Fi</button>
+      <button class="tab-btn" data-tab="wakeword"><svg class="icon"><use href="#icon-mic"></use></svg>Wake Word</button>
+      <button class="tab-btn" data-tab="debug"><svg class="icon"><use href="#icon-tool"></use></svg>Debug</button>
+      <button class="tab-btn" data-tab="ota"><svg class="icon"><use href="#icon-package"></use></svg>Aktualizacja</button>
+    </nav>
+  </header>
+
+  <main>
+
+    <!-- NETWORK CONFIG -->
+    <section id="network" class="tab active">
+      <h2>Połączenie z siecią domową</h2>
+      <p class="hint">
+        Podaj nazwę i hasło swojej domowej sieci Wi-Fi, aby urządzenie Orio
+        mogło się z nią połączyć. Panel konfiguracji pozostaje dostępny pod
+        adresem sieci "Orio-Setup" nawet po pomyślnym połączeniu.
+      </p>
+      <div class="network-section">
+        <div id="network_status"></div>
+
+        <label for="ssid">Nazwa sieci (SSID):</label>
+        <input type="text" id="ssid" placeholder="Nazwa sieci Wi-Fi">
+
+        <label for="password">Hasło:</label>
+        <input type="password" id="password" placeholder="Hasło Wi-Fi">
+
+        <button id="btnSaveNetwork"><svg class="icon"><use href="#icon-save"></use></svg>Zapisz i połącz</button>
+      </div>
+    </section>
+
+    <!-- WAKE WORD ENGINE -->
+    <section id="wakeword" class="tab">
+      <h2>Silnik wykrywania słowa aktywującego</h2>
+      <p class="hint">
+        Wybierz silnik rozpoznawania frazy aktywującej ("hey orio"). Zmiana
+        silnika wymaga ponownego uruchomienia urządzenia.
+      </p>
+      <div class="wakeword-section">
+        <div id="wakeword_status"></div>
+
+        <label><input type="radio" name="wakeword_engine" value="0" id="engineMultinet"> ESP-SR MultiNet7</label><br>
+        <label><input type="radio" name="wakeword_engine" value="1" id="engineEdgeImpulse"> Edge Impulse (TinyML, zalecane)</label>
+
+        <p class="hint"><svg class="icon"><use href="#icon-alert-triangle"></use></svg>Zapisanie zmiany spowoduje natychmiastowy restart urządzenia.</p>
+        <button id="btnSaveWakeWord"><svg class="icon"><use href="#icon-save"></use></svg>Zapisz i uruchom ponownie</button>
+      </div>
+
+      <div class="wakeword-section">
+        <h3>Czułość Edge Impulse (próg wykrycia)</h3>
+        <p class="hint">
+          Urządzenie budzi się, gdy pewność rozpoznania frazy osiągnie próg.
+          Wyższy próg: mniej przypadkowych wybudzeń, ale frazę czasem trzeba
+          powtórzyć. Niższy: reaguje chętniej, także na podobne słowa.
+          Zalecane 0,75–0,90. Działa od razu, bez restartu, i dotyczy tylko
+          silnika Edge Impulse.
+        </p>
+        <label for="thresholdSlider">Próg: <span id="thresholdValue">-</span></label>
+        <input type="range" id="thresholdSlider" min="0.50" max="0.99" step="0.01" value="0.75">
+        <div id="threshold_status"></div>
+      </div>
+    </section>
+
+    <!-- DEBUG TOOLS -->
+    <section id="debug" class="tab">
+      <h2>Narzędzia debugowania audio</h2>
+      <p class="hint">
+        Sekcja do weryfikacji sprzętu audio (mikrofon, głośnik, łańcuch
+        sieciowy do backendu) na fizycznym urządzeniu.
+      </p>
+
+      <div class="debug-section">
+        <h3>Test układów audio</h3>
+        <button id="btnSelftest"><svg class="icon"><use href="#icon-search"></use></svg>Testuj układy audio</button>
+        <div id="selftest_result"></div>
+      </div>
+
+      <div class="debug-section">
+        <h3>Głośność głośnika</h3>
+        <label for="volumeSlider">Głośność: <span id="volumeValue">-</span>%</label>
+        <input type="range" id="volumeSlider" min="0" max="100" step="1" value="90">
+        <div id="volume_status"></div>
+      </div>
+
+      <div class="debug-section">
+        <h3>Nagrywanie z mikrofonu</h3>
+        <label for="recordDuration">Czas nagrania:</label>
+        <select id="recordDuration">
+          <option value="3000">3 s</option>
+          <option value="5000" selected>5 s</option>
+          <option value="10000">10 s</option>
+        </select>
+        <button id="btnRecord"><svg class="icon"><use href="#icon-mic"></use></svg>Nagraj</button>
+        <div id="record_status"></div>
+        <audio id="recordingPlayer" controls></audio><br>
+        <button id="btnPlayOnDevice"><svg class="icon"><use href="#icon-volume"></use></svg>Odtwórz przez głośnik ESP32</button>
+      </div>
+
+      <div class="debug-section">
+        <h3>Odtwórz plik WAV</h3>
+        <p class="hint">Wymaga formatu 16-bit PCM, mono, 16 kHz - bez resamplingu.</p>
+        <input type="file" id="wavFileInput" accept="audio/wav">
+        <button id="btnPlayWav"><svg class="icon"><use href="#icon-volume"></use></svg>Odtwórz przez głośnik</button>
+        <div id="play_wav_status"></div>
+      </div>
+
+      <div class="debug-section">
+        <h3>Wyślij ostatnie nagranie jako prompt do backendu</h3>
+        <button id="btnSendPrompt"><svg class="icon"><use href="#icon-send"></use></svg>Wyślij jako prompt</button>
+        <div id="prompt_status"></div>
+        <audio id="promptResponsePlayer" controls></audio>
+      </div>
+    </section>
+
+    <!-- OTA UPDATE -->
+    <section id="ota" class="tab">
+      <h2>Aktualizacja oprogramowania</h2>
+      <p class="hint">Sekcja dla instalatora/serwisanta - aktualizacja firmware urządzenia Orio.</p>
+      <div class="ota-section">
+        <input type="file" id="selected_file">
+        <button id="btnUpdate"><svg class="icon"><use href="#icon-upload"></use></svg>Aktualizuj oprogramowanie</button>
+		<br>
+		<progress id="ota_progress" value="0" max="100" style="width: 100%; display:none;"></progress>
+        <div id="file_info"></div>
+        <div id="ota_update_status"></div>
+      </div>
+    </section>
+  </main>
+
+  <script src="app.js" type="module"></script>
+</body>
+</html>
