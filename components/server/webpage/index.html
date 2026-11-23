@@ -127,7 +127,7 @@
 
       <div class="card">
         <h2>Trigger thresholds</h2>
-        <p class="hint">A capture starts when <b>|gyro|</b> exceeds the gyro threshold <b>or</b> the acceleration differs from 1&nbsp;g by more than the acc threshold.</p>
+        <p class="hint">A capture starts when <b>|gyro|</b> exceeds the gyro threshold <b>or</b> the acceleration differs from 1&nbsp;g by more than the acc threshold, <b>for at least the minimum duration</b>. Raise the values if normal riding or handling the board starts captures; lower them if tricks are missed.</p>
         <div class="grid2">
           <div>
             <label for="thrGyro">Gyro (dps)</label>
@@ -138,6 +138,9 @@
             <input type="number" id="thrAcc" inputmode="decimal" step="0.1">
           </div>
         </div>
+        <label for="thrHold">Minimum duration (ms)</label>
+        <input type="number" id="thrHold" inputmode="numeric" step="5" min="0" max="100">
+        <p class="hint">Filters out short vibration spikes from riding on rough ground. 20&ndash;30&nbsp;ms works for pops and flips; 0 reacts to a single sample.</p>
         <button id="btnThresholds" class="btn primary">Save thresholds</button>
       </div>
 

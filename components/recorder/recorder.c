@@ -746,8 +746,8 @@ static void cmd_set_thresholds(const imu_thresholds_t *thr)
 	esp_err_t err = imu_set_thresholds(thr);
 	if (err == ESP_ERR_INVALID_ARG)
 	{
-		notice(REC_NOTICE_ERROR, "Thresholds out of range (gyro %.0f-%.0f dps, acc %.1f-%.1f g)",
-				IMU_GYRO_THR_MIN_DPS, IMU_GYRO_THR_MAX_DPS, IMU_ACC_THR_MIN_G, IMU_ACC_THR_MAX_G);
+		notice(REC_NOTICE_ERROR, "Out of range (gyro %.0f-%.0f dps, acc %.1f-%.1f g, hold 0-%d ms)",
+				IMU_GYRO_THR_MIN_DPS, IMU_GYRO_THR_MAX_DPS, IMU_ACC_THR_MIN_G, IMU_ACC_THR_MAX_G, IMU_HOLD_MAX_MS);
 	}
 	else if (err != ESP_OK)
 	{
@@ -755,7 +755,7 @@ static void cmd_set_thresholds(const imu_thresholds_t *thr)
 	}
 	else
 	{
-		notice(REC_NOTICE_INFO, "Thresholds saved: gyro %.0f dps, acc %.2f g", thr->gyro_dps, thr->acc_g);
+		notice(REC_NOTICE_INFO, "Saved: gyro %.0f dps, acc %.1f g, hold %u ms", thr->gyro_dps, thr->acc_g, thr->hold_ms);
 	}
 }
 

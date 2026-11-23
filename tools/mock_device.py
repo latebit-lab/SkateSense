@@ -40,7 +40,7 @@ state = {
     "state": "IDLE", "session": False, "rider": "", "trick": "ollie",
     "pending": None, "calibrating": False, "storage_ok": True, "total": 0, "last_id": 0, "next_id": 1,
     "rev": 0, "dead": 0, "file_bytes": 0, "fs_total": 1769472, "fs_used": 8192,
-    "thr": {"gyro_dps": 300, "acc_g": 2.5}, "imu": {"ok": True, "samples": 0},
+    "thr": {"gyro_dps": 500, "acc_g": 4.0, "hold_ms": 20}, "imu": {"ok": True, "samples": 0},
     "notice": {"seq": 0, "level": "info", "msg": ""},
 }
 samples = []          # [id, trick, quality, rider, t_unix_ms, peak_gyro, peak_acc]
@@ -106,7 +106,7 @@ def capture_msg():
 
 HELLO = {"t": "hello", "fw": "mock", "rate": 200, "live_decim": 8, "capture_len": 500, "trigger_index": 200,
          "acc_lsb_per_g": ACC_LSB, "gyro_lsb_per_dps": GYR_LSB, "auto_skip_s": 60, "label_name_max": 23,
-         "labels_max": 32, "rider_max": 31, "thr_limits": {"gyro": [50, 1900], "acc": [0.5, 14]}, "labels": LABELS}
+         "labels_max": 32, "rider_max": 31, "thr_limits": {"gyro": [50, 1900], "acc": [0.5, 14], "hold": [0, 100]}, "labels": LABELS}
 
 
 def info_msg():
@@ -157,7 +157,7 @@ def handle_cmd(m):
         state.update(total=len(samples), last_id=samples[-1][0] if samples else 0, rev=state["rev"] + 1)
         notice(f"Deleted #{sid}")
     elif cmd == "set_thresholds":
-        state["thr"] = {"gyro_dps": m["gyro_dps"], "acc_g": m["acc_g"]}
+        state["thr"] = {"gyro_dps": m["gyro_dps"], "acc_g": m["acc_g"], "hold_ms": m.get("hold_ms", 20)}
         notice("Thresholds saved")
     elif cmd == "calibrate":
         notice("Calibrated: mount +Z")

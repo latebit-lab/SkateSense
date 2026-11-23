@@ -176,6 +176,7 @@ function onHello(m) {
   if (tl) {
     $("thrGyro").min = tl.gyro[0]; $("thrGyro").max = tl.gyro[1];
     $("thrAcc").min = tl.acc[0];   $("thrAcc").max = tl.acc[1];
+    if (tl.hold) { $("thrHold").min = tl.hold[0]; $("thrHold").max = tl.hold[1]; }
   }
   $("riderInput").maxLength = m.rider_max || 31;
   // Tab data requested before the socket was open (page load, reconnect).
@@ -370,6 +371,7 @@ function onState(s) {
   // Thresholds (do not overwrite while the user is typing)
   if (document.activeElement !== $("thrGyro")) $("thrGyro").value = s.thr.gyro_dps;
   if (document.activeElement !== $("thrAcc")) $("thrAcc").value = s.thr.acc_g;
+  if (document.activeElement !== $("thrHold")) $("thrHold").value = s.thr.hold_ms;
   $("btnCalibrate").disabled = s.calibrating;
   $("btnCalibrate").textContent = s.calibrating ? "Calibrating... keep still" : "Calibrate";
 
@@ -614,8 +616,9 @@ $("btnClear").addEventListener("click", () => {
 $("btnThresholds").addEventListener("click", () => {
   const gyro_dps = parseFloat($("thrGyro").value);
   const acc_g = parseFloat($("thrAcc").value);
-  if (!isFinite(gyro_dps) || !isFinite(acc_g)) { toast("Enter both thresholds", "warn"); return; }
-  send({ cmd: "set_thresholds", gyro_dps, acc_g });
+  const hold_ms = parseInt($("thrHold").value, 10);
+  if (!isFinite(gyro_dps) || !isFinite(acc_g) || !isFinite(hold_ms)) { toast("Enter all three values", "warn"); return; }
+  send({ cmd: "set_thresholds", gyro_dps, acc_g, hold_ms });
 });
 
 $("btnCalibrate").addEventListener("click", () => {

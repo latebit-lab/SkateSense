@@ -52,6 +52,7 @@ extern "C" {
 #define IMU_GYRO_THR_MAX_DPS	1900.0f
 #define IMU_ACC_THR_MIN_G		0.5f
 #define IMU_ACC_THR_MAX_G		14.0f
+#define IMU_HOLD_MAX_MS			100
 
 /** One sample, calibration offsets applied, raw sensor units (int16 LSB). */
 typedef struct {
@@ -79,6 +80,7 @@ typedef struct {
 typedef struct {
 	float gyro_dps;		// trigger when |gyro| > gyro_dps
 	float acc_g;		// trigger when | |acc| - 1 g | > acc_g
+	uint16_t hold_ms;	// ... for at least this long (consecutive samples)
 } imu_thresholds_t;
 
 /** Mount orientation: which sensor axis pointed up during calibration. */

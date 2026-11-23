@@ -156,9 +156,13 @@ samples already recorded with it.
 
 ### Trigger thresholds
 
-Defaults: |gyro| > **300 dps** or | |acc| - 1 g | > **2.5 g**, 1.5 s refractory.
-Adjust in *Settings* (saved in NVS). If pushing alone triggers captures, raise
-the acc threshold; if small ollies are missed, lower the gyro threshold.
+Defaults: |gyro| > **500 dps** or | |acc| - 1 g | > **4.0 g**, held for at
+least **20 ms** (4 consecutive samples), 1.5 s refractory. The minimum duration
+filters out short vibration spikes from riding on rough ground, while pops and
+flips stay above the threshold much longer. The capture window is aligned to
+the start of the motion. Adjust all three in *Settings* (saved in NVS): if
+riding or handling the board starts captures, raise them; if small ollies
+are missed, lower the gyro threshold first.
 
 ## Export → Edge Impulse
 

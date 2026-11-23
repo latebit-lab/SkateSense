@@ -58,19 +58,32 @@ menu "SkateSense IMU (MPU6050)"
     config IMU_GYRO_THRESHOLD_DPS
         int "Default trigger threshold: |gyro| (dps)"
         range 50 2000
-        default 300
+        default 500
         help
             Capture trigger when the gyro vector magnitude exceeds this.
-            Adjustable at runtime from the web app (persisted in NVS).
+            500 dps ignores handling the board and carving while riding;
+            pops and flips go well above it. Adjustable at runtime from the
+            web app (persisted in NVS).
 
     config IMU_ACC_THRESHOLD_CG
         int "Default trigger threshold: | |acc| - 1 g | (centi-g)"
         range 50 1500
-        default 250
+        default 400
         help
             Capture trigger when the accelerometer magnitude deviates from
-            1 g by more than this, in hundredths of g (250 = 2.5 g).
+            1 g by more than this, in hundredths of g (400 = 4.0 g).
             Adjustable at runtime from the web app (persisted in NVS).
+
+    config IMU_TRIGGER_HOLD_MS
+        int "Default minimum trigger duration (ms)"
+        range 0 100
+        default 20
+        help
+            A threshold must be exceeded for this long (consecutive
+            samples, 5 ms each) before a capture starts. Vibration from
+            riding on rough ground produces very short spikes; a real trick
+            stays above the threshold for tens of ms. 0 = trigger on a
+            single sample. Adjustable at runtime from the web app.
 
     config IMU_REFRACTORY_MS
         int "Trigger refractory period (ms)"

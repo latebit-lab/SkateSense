@@ -215,11 +215,11 @@ static void build_hello(sb_t *sb)
 	sb_printf(sb, ",\"rate\":%d,\"live_decim\":%d,\"capture_len\":%d,\"trigger_index\":%d,"
 				  "\"acc_lsb_per_g\":%.1f,\"gyro_lsb_per_dps\":%.1f,\"auto_skip_s\":%d,"
 				  "\"label_name_max\":%d,\"labels_max\":%d,\"rider_max\":%d,"
-				  "\"thr_limits\":{\"gyro\":[%.0f,%.0f],\"acc\":[%.1f,%.1f]},\"labels\":",
+				  "\"thr_limits\":{\"gyro\":[%.0f,%.0f],\"acc\":[%.1f,%.1f],\"hold\":[0,%d]},\"labels\":",
 			  IMU_SAMPLE_RATE_HZ, CONFIG_IMU_LIVE_DECIMATION, IMU_CAPTURE_LEN, IMU_CAPTURE_PRE,
 			  IMU_ACC_LSB_PER_G, IMU_GYRO_LSB_PER_DPS, CONFIG_RECORDER_AUTO_SKIP_S,
 			  LABEL_NAME_MAX - 1, LABELS_MAX_PER_CAT, REC_RIDER_MAX - 1,
-			  IMU_GYRO_THR_MIN_DPS, IMU_GYRO_THR_MAX_DPS, IMU_ACC_THR_MIN_G, IMU_ACC_THR_MAX_G);
+			  IMU_GYRO_THR_MIN_DPS, IMU_GYRO_THR_MAX_DPS, IMU_ACC_THR_MIN_G, IMU_ACC_THR_MAX_G, IMU_HOLD_MAX_MS);
 	sb_labels_obj(sb);
 	sb_printf(sb, "}");
 }
@@ -284,8 +284,8 @@ static void build_state(sb_t *sb)
 	}
 	sb_printf(sb, "]");
 
-	sb_printf(sb, ",\"thr\":{\"gyro_dps\":%.0f,\"acc_g\":%.2f},\"imu\":{\"ok\":%s,\"samples\":%" PRIu32 "}",
-			  thr.gyro_dps, thr.acc_g, imu.present ? "true" : "false", imu.samples);
+	sb_printf(sb, ",\"thr\":{\"gyro_dps\":%.0f,\"acc_g\":%.2f,\"hold_ms\":%u},\"imu\":{\"ok\":%s,\"samples\":%" PRIu32 "}",
+			  thr.gyro_dps, thr.acc_g, thr.hold_ms, imu.present ? "true" : "false", imu.samples);
 
 	sb_printf(sb, ",\"notice\":{\"seq\":%" PRIu32 ",\"level\":\"%s\",\"msg\":", st.notice_seq,
 			  levels[st.notice_level <= REC_NOTICE_ERROR ? st.notice_level : 0]);
@@ -401,7 +401,7 @@ static void build_info(sb_t *sb)
 			  cal.valid ? "true" : "false", imu_up_axis_str(cal.up_axis),
 			  cal.acc_offset[0], cal.acc_offset[1], cal.acc_offset[2],
 			  cal.gyro_offset[0], cal.gyro_offset[1], cal.gyro_offset[2]);
-	sb_printf(sb, ",\"thr\":{\"gyro_dps\":%.0f,\"acc_g\":%.2f}}", thr.gyro_dps, thr.acc_g);
+	sb_printf(sb, ",\"thr\":{\"gyro_dps\":%.0f,\"acc_g\":%.2f,\"hold_ms\":%u}}", thr.gyro_dps, thr.acc_g, thr.hold_ms);
 }
 
 // ---------------------------------------------------------------------------
@@ -537,6 +537,15 @@ static const char *parse_recorder_cmd(const char *name, const cJSON *msg, record
 		}
 		cmd->thresholds.gyro_dps = (float)g->valuedouble;
 		cmd->thresholds.acc_g = (float)a->valuedouble;
+		// hold_ms is optional: keep the current value when omitted.
+		const cJSON *h = cJSON_GetObjectItemCaseSensitive(msg, "hold_ms");
+		imu_thresholds_t cur;
+		imu_get_thresholds(&cur);
+		if (cJSON_IsNumber(h) && (h->valuedouble < 0 || h->valuedouble > IMU_HOLD_MAX_MS))
+		{
+			return "hold_ms out of range";
+		}
+		cmd->thresholds.hold_ms = cJSON_IsNumber(h) ? (uint16_t)h->valuedouble : cur.hold_ms;
 		return NULL;
 	}
 	if (strncmp(name, "label_", 6) == 0)

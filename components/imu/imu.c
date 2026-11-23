@@ -73,6 +73,10 @@ static uint32_t s_trigger_no;
 static int64_t s_trigger_us;
 static uint8_t s_trigger_src;
 static uint32_t s_capture_seq;
+static uint32_t s_run_len;					// consecutive samples above a threshold
+static uint32_t s_run_start;				// first sample of that run
+static int64_t s_run_start_us;
+static uint8_t s_run_src;
 
 typedef struct {
 	int64_t sum[IMU_AXES];
@@ -303,15 +307,36 @@ static void process_frame(const uint8_t *frame, int64_t t_us, const runtime_cfg_
 		portEXIT_CRITICAL(&s_lock);
 	}
 
-	if (!s_collecting && n >= s_refractory_until && n >= IMU_CAPTURE_PRE && !s_calib.active)
+	uint8_t src = 0;
+	if (!s_collecting && n >= s_refractory_until && !s_calib.active)
 	{
-		uint8_t src = 0;
 		if (gyro_mag_dps(&s) > cfg->thr.gyro_dps) src |= IMU_TRIGGER_GYRO;
 		if (fabsf(acc_mag_g(&s) - 1.0f) > cfg->thr.acc_g) src |= IMU_TRIGGER_ACC;
+	}
 
-		if (src != 0)
+	// The threshold must hold for hold_ms worth of consecutive samples, so
+	// short vibration spikes from riding do not trigger. The capture window
+	// is aligned to the first sample of the run (motion onset).
+	if (src == 0)
+	{
+		s_run_len = 0;
+	}
+	else
+	{
+		if (s_run_len == 0)
 		{
-			s_refractory_until = n + REFRACTORY_SAMPLES;
+			s_run_start = n;
+			s_run_start_us = t_us;
+			s_run_src = 0;
+		}
+		s_run_len++;
+		s_run_src |= src;
+
+		const uint32_t hold = 1 + (cfg->thr.hold_ms * IMU_SAMPLE_RATE_HZ) / 1000;
+		if (s_run_len >= hold && s_run_start >= IMU_CAPTURE_PRE)
+		{
+			s_run_len = 0;
+			s_refractory_until = s_run_start + REFRACTORY_SAMPLES;
 			portENTER_CRITICAL(&s_lock);
 			if (cfg->capture_enabled) s_stats.triggers++; else s_stats.triggers_ignored++;
 			portEXIT_CRITICAL(&s_lock);
@@ -319,10 +344,11 @@ static void process_frame(const uint8_t *frame, int64_t t_us, const runtime_cfg_
 			if (cfg->capture_enabled)
 			{
 				s_collecting = true;
-				s_trigger_no = n;
-				s_trigger_us = t_us;
-				s_trigger_src = src;
-				ESP_LOGD(TAG, "Trigger at sample %u (src 0x%x)", (unsigned)n, src);
+				s_trigger_no = s_run_start;
+				s_trigger_us = s_run_start_us;
+				s_trigger_src = s_run_src;
+				ESP_LOGD(TAG, "Trigger at sample %u after %u samples (src 0x%x)",
+						(unsigned)s_run_start, (unsigned)hold, s_run_src);
 			}
 			else
 			{
@@ -457,17 +483,22 @@ static void imu_task(void *arg)
 static bool thresholds_valid(const imu_thresholds_t *t)
 {
 	return t->gyro_dps >= IMU_GYRO_THR_MIN_DPS && t->gyro_dps <= IMU_GYRO_THR_MAX_DPS &&
-		   t->acc_g >= IMU_ACC_THR_MIN_G && t->acc_g <= IMU_ACC_THR_MAX_G;
+		   t->acc_g >= IMU_ACC_THR_MIN_G && t->acc_g <= IMU_ACC_THR_MAX_G &&
+		   t->hold_ms <= IMU_HOLD_MAX_MS;
 }
 
 static void load_config(void)
 {
 	imu_thresholds_t thr;
+	// A blob saved by an older firmware (no hold_ms) has a different size,
+	// so nvs_load_data() fails and the new Kconfig defaults apply.
 	esp_err_t err = nvs_load_data(NVS_KEY_IMU_THRESH, &thr, sizeof(thr));
 	if (err != ESP_OK || !thresholds_valid(&thr))
 	{
+		memset(&thr, 0, sizeof(thr));
 		thr.gyro_dps = (float)CONFIG_IMU_GYRO_THRESHOLD_DPS;
 		thr.acc_g = (float)CONFIG_IMU_ACC_THRESHOLD_CG / 100.0f;
+		thr.hold_ms = CONFIG_IMU_TRIGGER_HOLD_MS;
 		ESP_LOGI(TAG, "Thresholds: Kconfig defaults (NVS: %s)", esp_err_to_name(err));
 	}
 	s_thresholds = thr;
@@ -481,8 +512,8 @@ static void load_config(void)
 	}
 	s_calibration = cal;
 
-	ESP_LOGI(TAG, "Thresholds: gyro %.0f dps, acc %.2f g | calibration %s, mount %s",
-			thr.gyro_dps, thr.acc_g, cal.valid ? "valid" : "none", imu_up_axis_str(cal.up_axis));
+	ESP_LOGI(TAG, "Thresholds: gyro %.0f dps, acc %.2f g, hold %u ms | calibration %s, mount %s",
+			thr.gyro_dps, thr.acc_g, thr.hold_ms, cal.valid ? "valid" : "none", imu_up_axis_str(cal.up_axis));
 }
 
 esp_err_t imu_init(void)
@@ -594,7 +625,7 @@ esp_err_t imu_set_thresholds(const imu_thresholds_t *thr)
 		ESP_LOGE(TAG, "Thresholds applied but not saved to NVS: %s", esp_err_to_name(err));
 		return err;
 	}
-	ESP_LOGI(TAG, "Thresholds set: gyro %.0f dps, acc %.2f g", thr->gyro_dps, thr->acc_g);
+	ESP_LOGI(TAG, "Thresholds set: gyro %.0f dps, acc %.2f g, hold %u ms", thr->gyro_dps, thr->acc_g, thr->hold_ms);
 	return ESP_OK;
 }
 
