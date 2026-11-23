@@ -129,7 +129,7 @@
 
       <div class="card">
         <h2>Trigger thresholds</h2>
-        <p class="hint">A capture starts when <b>|gyro|</b> exceeds the gyro threshold <b>or</b> the acceleration differs from 1&nbsp;g by more than the acc threshold, <b>for at least the minimum duration</b>. Raise the values if normal riding or handling the board starts captures; lower them if tricks are missed.</p>
+        <p class="hint">A capture starts when |gyro| exceeds the gyro threshold or the acceleration differs from 1 g by more than the acc threshold, for at least the minimum duration.</p>
         <div class="grid2">
           <div>
             <label for="thrGyro">Gyro (dps)</label>
@@ -148,14 +148,12 @@
 
       <div class="card">
         <h2>IMU calibration</h2>
-        <p class="hint">Put the board <b>flat and still</b> (wheels down) and tap Calibrate. Takes about 1&nbsp;s. Stores gyro/accel offsets and the mount orientation.</p>
         <div id="calibInfo" class="muted"></div>
         <button id="btnCalibrate" class="btn primary">Calibrate</button>
       </div>
 
       <div class="card">
         <h2>Labels</h2>
-        <p class="hint">Add your own tricks, qualities and obstacles (pyramid, quarter, ...). Names: lowercase letters, digits and <code>_</code>. <b>Drag the tiles</b> to change the order (on a phone: hold a tile, then drag); it is the order of the trick list and of the quality buttons (keys 1&ndash;4). Removing a label does not change samples already recorded with it.</p>
         <div id="labelsEditor"></div>
       </div>
 
@@ -171,10 +169,7 @@
       <!-- NETWORK CONFIG (reused from the server component) -->
       <div class="card network-section">
         <h2>Wi-Fi </h2>
-        <p class="hint">
-          Enter your phone hotspot name and password, save, then restart the
-          device. 
-        </p>
+
         <div id="network_status"></div>
 
         <label for="ssid">Network name (SSID):</label>
