@@ -52,9 +52,13 @@
 
 // WebSocket broadcaster (components/server/skate_api.c): live chart frames
 // and recorder state/capture events to every connected browser.
-#define WS_BCAST_TASK_STACK_SIZE			4096
+#define WS_BCAST_TASK_STACK_SIZE			6144	// float-heavy vsnprintf JSON building
 #define WS_BCAST_TASK_PRIORITY				4
 #define WS_BCAST_TASK_CORE_ID				0
+
+// app_main: CONFIG_ESP_MAIN_TASK_STACK_SIZE = 8192 (sdkconfig.defaults), because
+// recorder_init() rebuilds the dataset index from LittleFS (stdio + cJSON)
+// and may compact the file before the other tasks start.
 
 // Queue depths
 #define CAPTURE_QUEUE_LEN					2	// capture_t* (only one can be pending a label anyway)

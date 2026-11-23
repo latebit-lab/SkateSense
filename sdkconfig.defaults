@@ -16,6 +16,10 @@ CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
 
+# app_main runs recorder_init(): index rebuild from LittleFS (stdio + cJSON)
+# and possibly a compaction - more than the 3.5 KB default stack.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+
 # 4 MB flash, custom partition table (2 OTA slots + LittleFS, see partitions.csv)
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 CONFIG_PARTITION_TABLE_CUSTOM=y
