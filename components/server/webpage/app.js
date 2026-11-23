@@ -627,18 +627,41 @@ function renderDatasetStats() {
   $("dsTotal").textContent = s.total;
   const pct = s.fs_total ? Math.round((s.fs_used / s.fs_total) * 100) : 0;
   $("dsUsed").textContent = s.fs_total ? `${pct}%` : "-";
-  const perSample = s.total ? s.file_bytes / s.total : 6100;
-  const left = s.fs_total ? Math.max(0, Math.floor((s.fs_total - s.fs_used - 16384) / perSample)) : 0;
+  const stored = s.total - (s.unsaved || 0);
+  const perSample = stored > 0 ? s.file_bytes / stored : 6100;
+  // Unsaved samples will take flash space once stored.
+  const left = s.fs_total ? Math.max(0, Math.floor((s.fs_total - s.fs_used - 16384) / perSample) - (s.unsaved || 0)) : 0;
   $("dsLeft").textContent = s.fs_total ? left : "-";
   const bar = $("dsBar");
   bar.style.width = pct + "%";
   bar.className = pct >= 90 ? "full" : "";
   $("btnCompact").disabled = !s.dead;
   let hint = s.fs_total ? `${fmtBytes(s.fs_used)} of ${fmtBytes(s.fs_total)} used.` : "Storage not mounted!";
-  if (s.dead) hint += ` ${s.dead} deleted line(s) can be reclaimed with Compact.`;
+  if (s.dead) hint += ` ${s.dead} deleted record(s) can be reclaimed with Compact.`;
   if (left < 10 && s.fs_total) hint += " Almost full: export, then Clear all.";
   $("dsHint").textContent = hint;
+
+  // Unsaved samples (only in RAM until stored)
+  const unsaved = s.unsaved || 0;
+  $("dsUnsaved").classList.toggle("hidden", unsaved === 0);
+  $("dsUnsavedText").textContent = `${unsaved} unsaved (RAM only)`;
+  $("btnFlush").textContent = `Store to flash (${unsaved})`;
+  const badge = $("unsavedBadge");
+  badge.classList.toggle("hidden", unsaved === 0);
+  badge.textContent = unsaved;
+  const ai = $("autosaveInput");
+  if (s.ram_max) ai.max = s.ram_max;
+  if (document.activeElement !== ai && s.autosave) ai.value = s.autosave;
 }
+
+$("btnFlush").addEventListener("click", () => send({ cmd: "flush" }));
+$("btnAutosave").addEventListener("click", () => {
+  const every = parseInt($("autosaveInput").value, 10);
+  const max = (app.state && app.state.ram_max) || 100;
+  if (!(every >= 1 && every <= max)) { toast(`Enter 1-${max}`, "warn"); return; }
+  send({ cmd: "set_autosave", every });
+});
+$("autosaveInput").addEventListener("keydown", ev => { if (ev.key === "Enter") $("btnAutosave").click(); });
 
 function renderDatasetFilter() {
   const sel = $("dsFilter");
@@ -651,7 +674,7 @@ function renderDatasetFilter() {
 
 function onSamples(m) {
   app.samplesRev = m.rev;
-  app.samples = m.items;   // [id, trick, quality, rider, t_unix_ms, peak_gyro, peak_acc, obstacle]
+  app.samples = m.items;   // [id, trick, quality, rider, t_unix_ms, peak_gyro, peak_acc, obstacle, unsaved]
   renderDatasetFilter();
   renderSamples();
 }
@@ -675,7 +698,7 @@ function renderSamples() {
   const f = $("dsFilter").value;
   const rows = app.samples.filter(it => !f || it[1] === f).slice().reverse();
   $("dsTable").querySelector("tbody").innerHTML = rows.length ? rows.map(it => `
-    <tr>
+    <tr class="${it[8] ? "unsaved-row" : ""}" title="${it[8] ? "Not stored to flash yet" : ""}">
       <td>${it[0]}</td><td>${esc(pretty(it[1]))}${obstacleNote(it[7])}</td><td>${esc(pretty(it[2]))}</td>
       <td>${esc(it[3])}</td><td>${fmtTime(it[4])}</td>
       <td class="num wide">${Math.round(it[5])} dps</td><td class="num wide">${Number(it[6]).toFixed(1)} g</td>
@@ -905,7 +928,7 @@ async function updateStaIpLink() {
 // ======================================================================
 
 // Buttons that only make sense with a live connection
-for (const id of ["btnSession", "btnSkip", "btnUndo", "btnUndoPanel", "btnCompact", "btnClear", "btnThresholds", "btnCalibrate", "btnInfo"]) {
+for (const id of ["btnSession", "btnSkip", "btnUndo", "btnUndoPanel", "btnCompact", "btnClear", "btnThresholds", "btnCalibrate", "btnInfo", "btnFlush", "btnAutosave"]) {
   $(id).setAttribute("data-needs-ws", "");
 }
 setConnected(false);

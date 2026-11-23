@@ -15,7 +15,7 @@
     <div class="brand">SkateSense</div>
     <nav class="tabs">
       <button class="tab-btn active" data-tab="record">Record</button>
-      <button class="tab-btn" data-tab="dataset">Dataset</button>
+      <button class="tab-btn" data-tab="dataset">Dataset<span id="unsavedBadge" class="badge hidden" title="Samples not stored to flash yet"></span></button>
       <button class="tab-btn" data-tab="settings">Settings</button>
     </nav>
     <div id="conn" class="conn off">offline</div>
@@ -96,12 +96,21 @@
           <div><b id="dsLeft">-</b><span>&asymp; samples left</span></div>
         </div>
         <div class="bar"><div id="dsBar"></div></div>
+        <div id="dsUnsaved" class="unsaved hidden">
+          <span id="dsUnsavedText"></span>
+          <button id="btnFlush" class="btn primary">Store to flash</button>
+        </div>
         <a id="btnExport" class="btn primary big" href="/api/export" download="skatesense-dataset.json">Export dataset (JSON)</a>
         <div class="grid2">
           <button id="btnCompact" class="btn secondary">Compact storage</button>
           <button id="btnClear" class="btn danger">Clear all&hellip;</button>
         </div>
         <p id="dsHint" class="hint"></p>
+        <label for="autosaveInput">Auto-save after (tricks)</label>
+        <div class="label-add">
+          <input type="number" id="autosaveInput" min="1" max="100" step="1" inputmode="numeric">
+          <button id="btnAutosave" class="btn small">Save</button>
+        </div>
       </div>
       </div><!-- /col -->
 
