@@ -202,7 +202,8 @@ function setLabels(labels) {
 
 function renderQualityButtons() {
   $("qualityButtons").innerHTML = app.labels.quality
-    .map(q => `<button class="btn ${QUALITY_CLASS[q] || ""}" data-quality="${esc(q)}" data-needs-ws>${esc(pretty(q))}</button>`)
+    .map((q, i) => `<button class="btn ${QUALITY_CLASS[q] || ""}" data-quality="${esc(q)}" data-needs-ws>${esc(pretty(q))}` +
+                    (i < 9 ? `<span class="kbd">${i + 1}</span>` : "") + `</button>`)
     .join("");
 }
 
@@ -318,6 +319,23 @@ $("trickSelect").addEventListener("change", () => {
 });
 
 $("btnSkip").addEventListener("click", () => send({ cmd: "skip" }));
+
+// Keyboard shortcuts (PC layout): 1..9 = quality buttons in order, S = skip,
+// U = undo last. Ignored while typing in a field or with modifier keys.
+document.addEventListener("keydown", ev => {
+  if (ev.ctrlKey || ev.metaKey || ev.altKey || ev.repeat) return;
+  if (ev.target.closest("input, select, textarea") || activeTab() !== "record") return;
+  const key = ev.key.toLowerCase();
+  const pending = app.state && app.state.pending;
+  if (/^[1-9]$/.test(key) && pending) {
+    const b = $("qualityButtons").querySelectorAll("button[data-quality]")[Number(key) - 1];
+    if (b && !b.disabled) { b.click(); ev.preventDefault(); }
+  } else if (key === "s" && pending) {
+    $("btnSkip").click(); ev.preventDefault();
+  } else if (key === "u") {
+    undo(); ev.preventDefault();
+  }
+});
 function undo() {
   const s = app.state;
   if (!s || !s.last_id) { toast("Nothing to undo", "warn"); return; }
@@ -569,8 +587,9 @@ function renderSamples() {
     <tr>
       <td>${it[0]}</td><td>${esc(pretty(it[1]))}</td><td>${esc(pretty(it[2]))}</td>
       <td>${esc(it[3])}</td><td>${fmtTime(it[4])}</td>
+      <td class="num wide">${Math.round(it[5])} dps</td><td class="num wide">${Number(it[6]).toFixed(1)} g</td>
       <td><button class="del" data-del="${it[0]}" aria-label="Delete sample ${it[0]}">&times;</button></td>
-    </tr>`).join("") : `<tr><td colspan="6" class="muted">No samples yet</td></tr>`;
+    </tr>`).join("") : `<tr><td colspan="8" class="muted">No samples yet</td></tr>`;
 }
 
 $("dsFilter").addEventListener("change", renderSamples);

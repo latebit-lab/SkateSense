@@ -35,15 +35,20 @@ body {
 
 #icon-sprite-container { display: none; }
 
-header {
+/* --- Top bar: phone = brand + status, tabs on the row below --- */
+.topbar {
   width: 100%;
   max-width: 750px;
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  grid-template-areas: "brand conn" "tabs tabs";
   align-items: center;
-  justify-content: space-between;
-  margin-bottom: 20px;
+  row-gap: 20px;
+  margin-bottom: 25px;
 }
-.brand { color: var(--accent); font-size: 2.2rem; font-weight: 700; }
+.brand { grid-area: brand; color: var(--accent); font-size: 2.2rem; font-weight: 700; }
+.topbar .tabs { grid-area: tabs; }
+.topbar .conn { grid-area: conn; }
 .conn {
   font-size: 0.85rem;
   font-weight: 500;
@@ -69,12 +74,9 @@ code { background: var(--panel); padding: 0 5px; border-radius: 6px; }
 
 /* --- Tabs --- */
 nav.tabs {
-  width: 100%;
-  max-width: 750px;
   display: flex;
   justify-content: center;
   gap: 10px;
-  margin-bottom: 25px;
 }
 
 .tab-btn {
@@ -112,6 +114,13 @@ main {
 .row-between h2 { margin-bottom: 0; }
 .row-between + * { margin-top: 10px; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+
+/* Layout wrappers: on phones the columns simply stack (DOM order). */
+.cols, .col { display: block; }
+
+/* Keyboard hints: PC layout only (see the media query at the end) */
+.kbd { display: none; }
+.wide { display: none; }
 
 /* --- Icons (inline SVG sprite, see icons.svg) --- */
 .icon {
@@ -377,7 +386,61 @@ dl.info dd { word-break: break-word; }
   input[type="file"]::file-selector-button:hover { background-color: var(--accent-dark); }
 }
 
-/* --- Responsive --- */
+/* ======================================================================
+ * PC layout (wide windows): one top bar, two-column tabs, bigger charts.
+ * ====================================================================== */
+@media (min-width: 1000px) {
+  body { padding: 28px 32px 90px; }
+
+  .topbar {
+    max-width: 1280px;
+    grid-template-columns: auto 1fr auto;
+    grid-template-areas: "brand tabs conn";
+    column-gap: 40px;
+    margin-bottom: 30px;
+  }
+  .topbar .tabs { justify-content: flex-start; }
+  .tab-btn { flex: 0 0 auto; min-width: 140px; padding: 10px 24px; }
+
+  main { max-width: 1280px; }
+
+  .cols { display: grid; gap: 24px; align-items: start; }
+  .cols-record  { grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); }
+  .cols-dataset { grid-template-columns: 430px minmax(0, 1fr); }
+  .col > .card:last-child, .col > .banner:last-child { margin-bottom: 0; }
+
+  /* Settings: cards flow into two columns, keeping their order */
+  .settings-grid.active { column-count: 2; column-gap: 24px; }
+  .settings-grid .card { break-inside: avoid; }
+
+  canvas.live { height: 340px; }
+  canvas.preview { height: 220px; }
+  .quality-buttons { grid-template-columns: repeat(4, 1fr); }
+  .quality-buttons .btn { min-height: 64px; }
+
+  .wide { display: table-cell; }
+  table.list td:nth-child(4) { max-width: 160px; }
+
+  .toast { left: auto; right: 32px; max-width: 420px; }
+}
+
+/* Key hints only when there is a keyboard-and-mouse style device */
+@media (min-width: 1000px) and (hover: hover) {
+  .kbd {
+    display: inline-block;
+    margin-left: 10px;
+    padding: 0 7px;
+    min-width: 22px;
+    border-radius: 6px;
+    border: 1px solid rgba(255,255,255,0.5);
+    font-size: 0.75em;
+    line-height: 1.6;
+    text-shadow: none;
+    opacity: 0.85;
+  }
+}
+
+/* --- Small phones --- */
 @media (max-width: 600px) {
   body { padding: 16px 10px 90px; }
   .brand { font-size: 1.8rem; }

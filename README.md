@@ -132,6 +132,15 @@ The dataset never goes to NVS. If you need more samples per session, drop OTA
 7. Record plenty of **no_trick** samples too: hard pushes, kicking the board, stepping off,
    foot-braking. That class teaches the model not to call every jolt a trick.
 
+### Phone and PC layouts
+
+The same page has two layouts, chosen by the browser window width. Phones
+get one column with big touch buttons. On a PC or tablet (window >= 1000 px
+wide) the tabs move into the top bar, Record shows the label panel next to a
+larger live chart, Dataset shows the table with peak gyro/acc columns, and
+Settings uses two columns. With a keyboard, on the Record tab:
+**1-4** = quality buttons (in list order), **S** = skip, **U** = undo last.
+
 ### Labels
 
 *Settings → Labels* edits the trick list (the Edge Impulse classes) and the

@@ -10,21 +10,23 @@
 <body>
   <div id="icon-sprite-container"></div>
 
-  <header>
+  <!-- Phone: brand + status on one row, tabs below. PC (>= 1000 px): one bar. -->
+  <header class="topbar">
     <div class="brand">SkateSense</div>
+    <nav class="tabs">
+      <button class="tab-btn active" data-tab="record">Record</button>
+      <button class="tab-btn" data-tab="dataset">Dataset</button>
+      <button class="tab-btn" data-tab="settings">Settings</button>
+    </nav>
     <div id="conn" class="conn off">offline</div>
   </header>
-
-  <nav class="tabs">
-    <button class="tab-btn active" data-tab="record">Record</button>
-    <button class="tab-btn" data-tab="dataset">Dataset</button>
-    <button class="tab-btn" data-tab="settings">Settings</button>
-  </nav>
 
   <main>
 
     <!-- ===================== RECORD ===================== -->
     <section id="record" class="tab active">
+     <div class="cols cols-record">
+      <div class="col">
 
       <div id="statusBanner" class="banner idle">
         <div id="statusText">IDLE</div>
@@ -41,8 +43,8 @@
         <canvas id="previewChart" class="chart preview"></canvas>
         <div id="qualityButtons" class="grid2 quality-buttons"></div>
         <div class="grid2">
-          <button id="btnSkip" class="btn secondary">Skip (discard)</button>
-          <button id="btnUndoPanel" class="btn secondary">Undo last</button>
+          <button id="btnSkip" class="btn secondary">Skip (discard)<span class="kbd">S</span></button>
+          <button id="btnUndoPanel" class="btn secondary">Undo last<span class="kbd">U</span></button>
         </div>
       </div>
 
@@ -58,6 +60,9 @@
         <input type="text" id="riderInput" maxlength="31" autocomplete="off" placeholder="Name">
         <button id="btnSession" class="btn primary big">Start session</button>
       </div>
+      </div><!-- /col -->
+
+      <div class="col">
 
       <div class="card">
         <div class="row-between">
@@ -74,10 +79,14 @@
         </div>
         <div id="countsTable" class="table-wrap"></div>
       </div>
+      </div><!-- /col -->
+     </div><!-- /cols -->
     </section>
 
     <!-- ===================== DATASET ===================== -->
     <section id="dataset" class="tab">
+     <div class="cols cols-dataset">
+      <div class="col">
       <div class="card">
         <div class="stats">
           <div><b id="dsTotal">0</b><span>samples</span></div>
@@ -92,6 +101,9 @@
         </div>
         <p id="dsHint" class="hint"></p>
       </div>
+      </div><!-- /col -->
+
+      <div class="col">
 
       <div class="card">
         <div class="row-between">
@@ -100,15 +112,18 @@
         </div>
         <div class="table-wrap">
           <table id="dsTable" class="list">
-            <thead><tr><th>#</th><th>Trick</th><th>Quality</th><th>Rider</th><th>Time</th><th></th></tr></thead>
+            <thead><tr><th>#</th><th>Trick</th><th>Quality</th><th>Rider</th><th>Time</th>
+              <th class="num wide">Peak gyro</th><th class="num wide">Peak acc</th><th></th></tr></thead>
             <tbody></tbody>
           </table>
         </div>
       </div>
+      </div><!-- /col -->
+     </div><!-- /cols -->
     </section>
 
     <!-- ===================== SETTINGS ===================== -->
-    <section id="settings" class="tab">
+    <section id="settings" class="tab settings-grid">
 
       <div class="card">
         <h2>Trigger thresholds</h2>
