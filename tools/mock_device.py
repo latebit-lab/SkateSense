@@ -144,8 +144,8 @@ def handle_cmd(m):
         samples.append([sid, state["trick"], m["quality"], state["rider"], int(time.time() * 1000),
                         state["pending"]["peak_gyro"], state["pending"]["peak_acc"], state["obstacle"]])
         state.update(next_id=sid + 1, last_id=sid, total=len(samples), rev=state["rev"] + 1,
-                     state="ARMED", pending=None, file_bytes=state["file_bytes"] + 8350,
-                     fs_used=state["fs_used"] + 8350)
+                     state="ARMED", pending=None, file_bytes=state["file_bytes"] + 6050,
+                     fs_used=state["fs_used"] + 6050)
         capture = None
         notice(f"Saved #{sid} {state['trick']} / {m['quality']}")
     elif cmd == "skip" and state["pending"]:
@@ -276,7 +276,7 @@ async def main():
         state.update(session=True, rider="Ann", trick="kickflip", obstacle="pyramid")
         samples.extend([[i, LABELS["trick"][i % 6], LABELS["quality"][i % 4], "Ann", int(time.time() * 1000) - i * 60000,
                          700, 4.2, LABELS["obstacle"][i % 3]] for i in range(1, 13)])
-        state.update(total=len(samples), last_id=12, next_id=13, rev=1, file_bytes=12 * 8350, fs_used=12 * 8350 + 8192)
+        state.update(total=len(samples), last_id=12, next_id=13, rev=1, file_bytes=12 * 6050, fs_used=12 * 6050 + 8192)
         make_capture()
     async with websockets.serve(ws_handler, "0.0.0.0", args.port, process_request=process_request):
         print(f"Mock SkateSense on http://localhost:{args.port}/")

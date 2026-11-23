@@ -15,7 +15,7 @@ menu "SkateSense recorder"
         default 4000
         help
             Upper bound for the PSRAM index (about 120 B per sample). The
-            real limit is usually the LittleFS partition (~8.3 KB per sample).
+            real limit is usually the LittleFS partition (~6.1 KB per sample).
 
     comment "Label seeds: used only on first boot (or Settings -> Labels -> Reset). Edit the lists in the web app."
 

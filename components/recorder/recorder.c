@@ -3,18 +3,19 @@
  *
  * Dataset owner and label state machine. See recorder.h.
  *
- * dataset.jsonl record line (one per labelled sample, keys in this order):
+ * Storage: /data/dataset.bin, one binary record per labelled sample (format
+ * in dataset_store.h). The record's metadata is a JSON object, keys in this
+ * order:
  *   {"id":12,"trick":"kickflip","quality":"clean","rider":"Ann",
  *    "obstacle":"flat","t_unix_ms":1732380000000,
  *    "trigger_index":200,"uptime_ms":123456,"peak_gyro_dps":812.3,
- *    "peak_acc_g":5.12,"trigger":"gyro","n":500,
- *    "data_b64":"<base64 of n x 6 int16 little-endian: ax ay az gx gy gz>"}
- * Tombstone line: {"deleted":12}
+ *    "peak_acc_g":5.12,"trigger":"gyro","n":500}
+ * followed by the raw samples (n x 6 int16 little-endian, 6000 B for n = 500).
+ * Deleting a record that is not at the end appends a tombstone record.
  *
- * The data is stored as base64 rather than nested arrays because the JSON
- * array form is ~2.5x larger (20 KB vs 8 KB per sample) and flash is the
- * limiting resource on a 4 MB module. /api/export expands it back into the
- * "data":[[...],...] arrays.
+ * Firmware 0.1.0 stored base64 text in /data/dataset.jsonl (~8.3 KB per
+ * sample instead of ~6.3 KB). That file is converted once at boot
+ * (migrate_legacy()) and deleted afterwards.
  */
 
 #include "recorder.h"
@@ -42,22 +43,24 @@
 static const char TAG[] = "recorder";
 
 #define NVS_KEY_NEXT_ID			"rec_next_id"
-#define LINE_CAP				REC_LINE_MAX	// one record line is ~8.3 KB
-#define META_CAP				768
-#define DATA_BYTES				(IMU_CAPTURE_LEN * sizeof(imu_sample_t))
-#define DATA_KEY				REC_JSONL_DATA_KEY
-#define RECORD_PREFIX			"{\"id\":"
-#define TOMBSTONE_PREFIX		"{\"deleted\":"
+#define META_CAP				(REC_META_MAX + 1)
 #define LOOP_TIMEOUT_MS			500
 #define INDEX_INITIAL_CAP		64
 #define COMPACT_MARGIN_BYTES	(16 * 1024)
 
+// Legacy JSONL format (migration only)
+#define LEGACY_LINE_CAP			(12 * 1024)
+#define LEGACY_DATA_KEY			",\"data_b64\":\""
+#define LEGACY_RECORD_PREFIX	"{\"id\":"
+#define LEGACY_TOMBSTONE_PREFIX	"{\"deleted\":"
+
 _Static_assert(sizeof(imu_sample_t) == IMU_AXES * sizeof(int16_t), "imu_sample_t must be packed int16[6]");
+_Static_assert(REC_META_MAX == STORE_META_MAX && REC_DATA_MAX == STORE_DATA_MAX, "recorder.h limits must match the store");
 
 typedef struct {
 	uint32_t id;
-	uint32_t offset;
-	uint32_t length;
+	uint32_t offset;		// of the record in dataset.bin
+	uint32_t length;		// whole record (header + meta + data)
 	int64_t t_unix_ms;
 	float peak_gyro_dps;
 	float peak_acc_g;
@@ -67,7 +70,7 @@ typedef struct {
 	label_name_t obstacle;
 } rec_entry_t;
 
-// Lines written before obstacles existed have no "obstacle" key; all of
+// Records written before obstacles existed have no "obstacle" key; all of
 // them were recorded on flat ground.
 #define LEGACY_OBSTACLE		"flat"
 
@@ -86,7 +89,8 @@ static void *s_cb_ctx;
 static QueueHandle_t s_capture_q;
 static QueueHandle_t s_cmd_q;
 static QueueSetHandle_t s_qset;
-static char *s_line;					// PSRAM scratch for one record line
+static char *s_meta;					// PSRAM scratch: one record's metadata (META_CAP)
+static uint8_t *s_data;					// PSRAM scratch: one record's samples (REC_DATA_MAX)
 static int64_t s_unix_offset_ms;		// browser unix ms - uptime ms, set at session start
 static uint32_t s_events;				// events collected during one loop iteration
 
@@ -220,31 +224,12 @@ static double json_num(const cJSON *obj, const char *key, double dflt)
 }
 
 // ---------------------------------------------------------------------------
-// Record lines
+// Record metadata
 // ---------------------------------------------------------------------------
 
-/** Parses the metadata of a record line into @p e (offset/length not set). */
-static bool parse_record_line(const char *line, size_t len, rec_entry_t *e)
+/** Parses a record's metadata JSON into @p e (offset/length not set). */
+static bool parse_meta(const char *meta, rec_entry_t *e)
 {
-	const char *data = strstr(line, DATA_KEY);
-	if (strncmp(line, RECORD_PREFIX, strlen(RECORD_PREFIX)) != 0 || data == NULL)
-	{
-		return false;
-	}
-	if (len < 3 || strcmp(line + len - 3, "\"}\n") != 0)
-	{
-		return false;
-	}
-	const size_t meta_len = (size_t)(data - line);
-	if (meta_len + 2 > META_CAP)
-	{
-		return false;
-	}
-	char meta[META_CAP];
-	memcpy(meta, line, meta_len);
-	meta[meta_len] = '}';
-	meta[meta_len + 1] = '\0';
-
 	cJSON *obj = cJSON_Parse(meta);
 	if (obj == NULL)
 	{
@@ -281,8 +266,8 @@ static const char *trigger_str(uint8_t src)
 	return "none";
 }
 
-/** Builds the record line for @p e + @p cap into s_line. @return length, 0 on error. */
-static size_t build_record_line(const rec_entry_t *e, const capture_t *cap)
+/** Builds the metadata JSON for @p e + @p cap into s_meta. @return length, 0 on error. */
+static size_t build_meta(const rec_entry_t *e, const capture_t *cap)
 {
 	cJSON *obj = cJSON_CreateObject();
 	if (obj == NULL)
@@ -302,30 +287,9 @@ static size_t build_record_line(const rec_entry_t *e, const capture_t *cap)
 	cJSON_AddStringToObject(obj, "trigger", trigger_str(cap->trigger_source));
 	cJSON_AddNumberToObject(obj, "n", cap->len);
 
-	char *meta = cJSON_PrintUnformatted(obj);
+	const bool ok = cJSON_PrintPreallocated(obj, s_meta, META_CAP, false);
 	cJSON_Delete(obj);
-	if (meta == NULL)
-	{
-		return 0;
-	}
-	const size_t meta_len = strlen(meta);		// ends with '}'
-	const size_t data_bytes = (size_t)cap->len * sizeof(imu_sample_t);
-	const size_t need = (meta_len - 1) + strlen(DATA_KEY) + SENSE_BASE64_ENCODED_LEN(data_bytes) + 3 + 1;
-	size_t pos = 0;
-	if (meta_len >= 2 && need <= LINE_CAP)
-	{
-		memcpy(s_line, meta, meta_len - 1);
-		pos = meta_len - 1;
-		memcpy(s_line + pos, DATA_KEY, strlen(DATA_KEY));
-		pos += strlen(DATA_KEY);
-		// imu_sample_t is int16[6]; the ESP32 is little-endian, so the raw
-		// bytes are already the documented on-disk layout.
-		pos += sense_base64_encode((const uint8_t *)cap->data, data_bytes, s_line + pos, LINE_CAP - pos);
-		memcpy(s_line + pos, "\"}\n", 4);
-		pos += 3;
-	}
-	cJSON_free(meta);
-	return pos;
+	return ok ? strlen(s_meta) : 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -334,44 +298,45 @@ static size_t build_record_line(const rec_entry_t *e, const capture_t *cap)
 
 typedef struct {
 	uint32_t records;
-	uint32_t dead_lines;
+	uint32_t dead;			// tombstones + the records they kill + unreadable records
 	uint32_t max_id;
 	bool index_full;
 } load_ctx_t;
 
 /** store_scan() callback. Runs with s_mutex held (see load_index()). */
-static bool load_line_cb(const char *line, size_t len, uint32_t offset, void *arg)
+static bool load_rec_cb(const store_rec_hdr_t *h, const char *meta, const uint8_t *data,
+						uint32_t offset, uint32_t rec_len, void *arg)
 {
+	(void)data;
 	load_ctx_t *ctx = arg;
 
-	if (strncmp(line, TOMBSTONE_PREFIX, strlen(TOMBSTONE_PREFIX)) == 0)
+	if (h->type == STORE_REC_TOMBSTONE)
 	{
-		const uint32_t id = (uint32_t)strtoul(line + strlen(TOMBSTONE_PREFIX), NULL, 10);
-		const int idx = find_entry_locked(id);
+		const int idx = find_entry_locked(h->id);
 		if (idx >= 0)
 		{
 			remove_entry_locked(idx);
 		}
-		ctx->dead_lines += 2;	// the tombstone and the record it kills
+		ctx->dead += 2;	// the tombstone and the record it kills
 		return true;
 	}
 
 	rec_entry_t e;
-	if (!parse_record_line(line, len, &e))
+	if (!parse_meta(meta, &e) || e.id != h->id)
 	{
-		ESP_LOGW(TAG, "Unreadable line at offset %u (%u bytes) - ignored", (unsigned)offset, (unsigned)len);
-		ctx->dead_lines++;
+		ESP_LOGW(TAG, "Unreadable metadata in record at offset %u - ignored", (unsigned)offset);
+		ctx->dead++;
 		return true;
 	}
 	e.offset = offset;
-	e.length = (uint32_t)len;
+	e.length = rec_len;
 
 	if (s_count > 0 && e.id <= s_entries[s_count - 1].id)
 	{
 		const int dup = find_entry_locked(e.id);
 		ESP_LOGW(TAG, "Out-of-order or duplicate id %u at offset %u - %s", (unsigned)e.id, (unsigned)offset,
-				dup >= 0 ? "keeping the newer line" : "ignored");
-		ctx->dead_lines++;
+				dup >= 0 ? "keeping the newer record" : "ignored");
+		ctx->dead++;
 		if (dup < 0)
 		{
 			return true;
@@ -392,17 +357,21 @@ static bool load_line_cb(const char *line, size_t len, uint32_t offset, void *ar
 	return true;
 }
 
-/** Rebuilds the index from dataset.jsonl, cutting off a torn tail. */
+/** Rebuilds the index from dataset.bin, cutting off a torn tail. */
 static esp_err_t load_index(load_ctx_t *ctx)
 {
 	memset(ctx, 0, sizeof(*ctx));
-	size_t valid_end = 0;
+	store_scan_result_t res;
 
 	lock();
 	s_count = 0;
-	esp_err_t err = store_scan(s_line, LINE_CAP, load_line_cb, ctx, &valid_end);
+	esp_err_t err = store_scan(s_meta, META_CAP, s_data, REC_DATA_MAX, load_rec_cb, ctx, &res);
 	update_totals_locked();
-	s_st.tombstones = ctx->dead_lines;
+	// Damaged records and skipped garbage also count as dead space, so that
+	// the boot-time compaction removes them.
+	ctx->dead += res.bad_records + (res.skipped_bytes > 0 ? 1 : 0);
+	ctx->records = (uint32_t)s_count;	// live samples (tombstones applied)
+	s_st.tombstones = ctx->dead;
 	s_st.dataset_rev++;
 	unlock();
 
@@ -411,36 +380,36 @@ static esp_err_t load_index(load_ctx_t *ctx)
 		return err;
 	}
 	const size_t size = store_file_size();
-	if (!ctx->index_full && size > valid_end)
+	if (!ctx->index_full && size > res.valid_end)
 	{
-		ESP_LOGW(TAG, "Cutting torn tail: %u -> %u bytes", (unsigned)size, (unsigned)valid_end);
-		store_truncate(valid_end);
+		ESP_LOGW(TAG, "Cutting torn tail: %u -> %u bytes", (unsigned)size, (unsigned)res.valid_end);
+		store_truncate(res.valid_end);
 	}
 	lock();
-	s_st.file_bytes = ctx->index_full ? size : valid_end;
+	s_st.file_bytes = ctx->index_full ? size : res.valid_end;
 	unlock();
 
 	if (ctx->index_full)
 	{
 		ESP_LOGE(TAG, "Index full (CONFIG_RECORDER_MAX_SAMPLES=%d): later records not loaded", CONFIG_RECORDER_MAX_SAMPLES);
 	}
-	ESP_LOGI(TAG, "Index: %u samples, %u dead lines, file %u bytes",
-			(unsigned)ctx->records, (unsigned)ctx->dead_lines, (unsigned)s_st.file_bytes);
+	ESP_LOGI(TAG, "Index: %u samples, %u dead records, file %u bytes",
+			(unsigned)ctx->records, (unsigned)ctx->dead, (unsigned)s_st.file_bytes);
 	return ESP_OK;
 }
 
-/** store_rewrite() filter: keep record lines that are in the index. */
-static bool keep_line_cb(const char *line, size_t len, void *arg)
+/** store_rewrite() filter: keep sample records that are in the index. */
+static bool keep_rec_cb(const store_rec_hdr_t *h, const char *meta, void *arg)
 {
-	(void)len;
+	(void)meta;
 	(void)arg;
-	if (strncmp(line, RECORD_PREFIX, strlen(RECORD_PREFIX)) != 0)
+	if (h->type != STORE_REC_SAMPLE)
 	{
 		return false;
 	}
-	const uint32_t id = (uint32_t)strtoul(line + strlen(RECORD_PREFIX), NULL, 10);
+	const uint32_t len = (uint32_t)(sizeof(*h) + h->meta_len + h->data_len);
 	lock();
-	const int idx = find_entry_locked(id);
+	const int idx = find_entry_locked(h->id);
 	const bool keep = idx >= 0 && s_entries[idx].length == len;
 	unlock();
 	return keep;
@@ -472,8 +441,8 @@ static esp_err_t compact(void)
 		return ESP_ERR_NO_MEM;
 	}
 
-	ESP_LOGI(TAG, "Compacting dataset (%u dead lines, %u live bytes)...", (unsigned)dead, (unsigned)live_bytes);
-	esp_err_t err = store_rewrite(s_line, LINE_CAP, keep_line_cb, NULL);
+	ESP_LOGI(TAG, "Compacting dataset (%u dead records, %u live bytes)...", (unsigned)dead, (unsigned)live_bytes);
+	esp_err_t err = store_rewrite(s_meta, META_CAP, s_data, REC_DATA_MAX, keep_rec_cb, NULL);
 	if (err != ESP_OK)
 	{
 		notice(REC_NOTICE_ERROR, "Compaction failed: %s", esp_err_to_name(err));
@@ -484,6 +453,117 @@ static esp_err_t compact(void)
 	refresh_fs_info();
 	s_events |= REC_EVT_DATASET | REC_EVT_STATE;
 	return err;
+}
+
+// ---------------------------------------------------------------------------
+// One-time migration of the firmware 0.1.0 dataset.jsonl
+// ---------------------------------------------------------------------------
+
+typedef struct {
+	uint32_t converted;
+	uint32_t tombstones;
+	uint32_t unreadable;
+	size_t size;			// bytes written to dataset.bin so far
+	bool failed;
+} migrate_ctx_t;
+
+static bool migrate_line_cb(const char *line, size_t len, void *arg)
+{
+	migrate_ctx_t *mc = arg;
+	esp_err_t err;
+	size_t rec_len = 0;
+
+	if (strncmp(line, LEGACY_TOMBSTONE_PREFIX, strlen(LEGACY_TOMBSTONE_PREFIX)) == 0)
+	{
+		const uint32_t id = (uint32_t)strtoul(line + strlen(LEGACY_TOMBSTONE_PREFIX), NULL, 10);
+		err = store_append_record(STORE_REC_TOMBSTONE, id, NULL, 0, NULL, 0, mc->size, &rec_len);
+		mc->tombstones++;
+	}
+	else
+	{
+		// {"id":..., ... ,"data_b64":"<base64>"}\n -> metadata object + raw bytes
+		const char *key = strstr(line, LEGACY_DATA_KEY);
+		const size_t meta_len = (key != NULL) ? (size_t)(key - line) + 1 : 0;	// + closing brace
+		if (strncmp(line, LEGACY_RECORD_PREFIX, strlen(LEGACY_RECORD_PREFIX)) != 0 || key == NULL ||
+			len < 4 || strcmp(line + len - 3, "\"}\n") != 0 || meta_len + 1 > META_CAP)
+		{
+			mc->unreadable++;
+			return true;
+		}
+		memcpy(s_meta, line, meta_len - 1);
+		s_meta[meta_len - 1] = '}';
+		s_meta[meta_len] = '\0';
+
+		const char *b64 = key + strlen(LEGACY_DATA_KEY);
+		const int bytes = sense_base64_decode(b64, (size_t)(line + len - 3 - b64), s_data, REC_DATA_MAX);
+		rec_entry_t e;
+		if (bytes <= 0 || (bytes % (int)sizeof(imu_sample_t)) != 0 || !parse_meta(s_meta, &e))
+		{
+			mc->unreadable++;
+			return true;
+		}
+		err = store_append_record(STORE_REC_SAMPLE, e.id, s_meta, meta_len, s_data, (size_t)bytes, mc->size, &rec_len);
+		mc->converted++;
+	}
+	if (err != ESP_OK)
+	{
+		mc->failed = true;
+		return false;
+	}
+	mc->size += rec_len;
+	return true;
+}
+
+/**
+ * Converts /data/dataset.jsonl into /data/dataset.bin. Starts from scratch on
+ * every attempt (a previous attempt may have been interrupted), and deletes
+ * the old file only once the new one is complete.
+ */
+static esp_err_t migrate_legacy(void)
+{
+	const size_t legacy_size = store_path_size(STORE_LEGACY_PATH);
+	if (legacy_size == 0)
+	{
+		return store_remove(STORE_LEGACY_PATH);	// absent (or empty): nothing to do
+	}
+	ESP_LOGW(TAG, "Converting %s (%u bytes) to the binary format...", STORE_LEGACY_PATH, (unsigned)legacy_size);
+
+	esp_err_t err = store_clear();	// leftovers of an interrupted attempt
+	size_t total = 0, used = 0;
+	if (err == ESP_OK)
+	{
+		err = store_info(&total, &used);
+	}
+	// The binary file is ~3/4 of the JSONL size.
+	if (err == ESP_OK && total - used < (legacy_size * 3) / 4 + COMPACT_MARGIN_BYTES)
+	{
+		ESP_LOGE(TAG, "Not enough free space to convert the dataset (%u KB free)", (unsigned)((total - used) / 1024));
+		return ESP_ERR_NO_MEM;
+	}
+	char *line = heap_caps_malloc(LEGACY_LINE_CAP, MALLOC_CAP_SPIRAM);
+	if (err != ESP_OK || line == NULL)
+	{
+		heap_caps_free(line);
+		return (err != ESP_OK) ? err : ESP_ERR_NO_MEM;
+	}
+
+	migrate_ctx_t mc = { 0 };
+	err = store_legacy_scan(line, LEGACY_LINE_CAP, migrate_line_cb, &mc);
+	heap_caps_free(line);
+	if (err == ESP_OK && mc.failed)
+	{
+		err = ESP_ERR_NO_MEM;
+	}
+	if (err != ESP_OK)
+	{
+		ESP_LOGE(TAG, "Conversion failed (%s) - keeping %s, will retry at next boot", esp_err_to_name(err), STORE_LEGACY_PATH);
+		store_clear();
+		return err;
+	}
+	ESP_LOGW(TAG, "Converted %u samples + %u tombstones (%u unreadable lines dropped): %u -> %u bytes",
+			(unsigned)mc.converted, (unsigned)mc.tombstones, (unsigned)mc.unreadable,
+			(unsigned)legacy_size, (unsigned)mc.size);
+	return store_remove(STORE_LEGACY_PATH);
 }
 
 // ---------------------------------------------------------------------------
@@ -629,13 +709,17 @@ static void cmd_label(const char *quality)
 	e.peak_gyro_dps = cap->peak_gyro_dps;
 	e.peak_acc_g = cap->peak_acc_g;
 
-	const size_t len = build_record_line(&e, cap);
-	if (len == 0)
+	const size_t meta_len = build_meta(&e, cap);
+	if (meta_len == 0)
 	{
 		notice(REC_NOTICE_ERROR, "Could not encode sample #%u", (unsigned)e.id);
 		return;
 	}
-	if (store_append(s_line, len, file_bytes) != ESP_OK)
+	// imu_sample_t is int16[6] and the ESP32 is little-endian, so the capture
+	// buffer already has the documented on-disk layout.
+	size_t len = 0;
+	if (store_append_record(STORE_REC_SAMPLE, e.id, s_meta, meta_len, cap->data,
+							(size_t)cap->len * sizeof(imu_sample_t), file_bytes, &len) != ESP_OK)
 	{
 		notice(REC_NOTICE_ERROR, "Storage full? Sample not saved - export + clear, or Skip");
 		return;
@@ -698,10 +782,9 @@ static void delete_record(int idx, const char *verb)
 	}
 	else
 	{
-		char line[32];
-		const int n = snprintf(line, sizeof(line), TOMBSTONE_PREFIX "%" PRIu32 "}\n", e.id);
-		err = store_append(line, (size_t)n, file_bytes);
-		new_size = file_bytes + (size_t)n;
+		size_t rec_len = 0;
+		err = store_append_record(STORE_REC_TOMBSTONE, e.id, NULL, 0, NULL, 0, file_bytes, &rec_len);
+		new_size = file_bytes + rec_len;
 		tombstone = true;
 	}
 	if (err != ESP_OK)
@@ -982,10 +1065,11 @@ esp_err_t recorder_init(QueueHandle_t capture_q)
 	s_mutex = xSemaphoreCreateMutex();
 	s_cmd_q = xQueueCreate(RECORDER_CMD_QUEUE_LEN, sizeof(recorder_cmd_t));
 	s_qset = xQueueCreateSet(CAPTURE_QUEUE_LEN + RECORDER_CMD_QUEUE_LEN);
-	s_line = heap_caps_malloc(LINE_CAP, MALLOC_CAP_SPIRAM);
+	s_meta = heap_caps_malloc(META_CAP, MALLOC_CAP_SPIRAM);
+	s_data = heap_caps_malloc(REC_DATA_MAX, MALLOC_CAP_SPIRAM);
 	s_entries = heap_caps_malloc(INDEX_INITIAL_CAP * sizeof(rec_entry_t), MALLOC_CAP_SPIRAM);
 	s_cap = INDEX_INITIAL_CAP;
-	if (s_mutex == NULL || s_cmd_q == NULL || s_qset == NULL || s_line == NULL || s_entries == NULL)
+	if (s_mutex == NULL || s_cmd_q == NULL || s_qset == NULL || s_meta == NULL || s_data == NULL || s_entries == NULL)
 	{
 		ESP_LOGE(TAG, "Out of memory");
 		return ESP_ERR_NO_MEM;
@@ -1020,6 +1104,16 @@ esp_err_t recorder_init(QueueHandle_t capture_q)
 
 	err = store_mount();
 	s_st.storage_ok = (err == ESP_OK);
+	if (s_st.storage_ok)
+	{
+		err = migrate_legacy();
+		if (err != ESP_OK)
+		{
+			// Keep the old file intact and do not record on top of a half-converted dataset.
+			s_st.storage_ok = false;
+			notice(REC_NOTICE_ERROR, "Dataset conversion failed (%s) - recording disabled", esp_err_to_name(err));
+		}
+	}
 	if (s_st.storage_ok)
 	{
 		load_ctx_t ctx;
@@ -1220,28 +1314,19 @@ esp_err_t recorder_export_snapshot(recorder_export_entry_t **out, size_t *count)
 	return ESP_OK;
 }
 
-esp_err_t recorder_read_record_line(const recorder_export_entry_t *entry, char *buf, size_t cap)
+esp_err_t recorder_read_record(const recorder_export_entry_t *entry, char *meta, size_t meta_cap,
+								uint8_t *data, size_t data_cap, size_t *data_len)
 {
-	if (entry->length + 1 > cap)
-	{
-		return ESP_ERR_INVALID_SIZE;
-	}
-	// No recorder lock needed for the read: esp_littlefs serializes file
-	// access, and the content is validated against the expected id below
-	// in case the record was deleted or the file compacted meanwhile.
-	esp_err_t err = store_read_at(entry->offset, buf, entry->length);
-	if (err != ESP_OK)
+	// No recorder lock needed: esp_littlefs serializes file access, and the
+	// record is verified (CRC, id) in case it was deleted or the file was
+	// compacted since the snapshot.
+	store_rec_hdr_t h;
+	esp_err_t err = store_read_record(entry->offset, &h, meta, meta_cap, data, data_cap);
+	if (err != ESP_OK || h.type != STORE_REC_SAMPLE || h.id != entry->id)
 	{
 		return ESP_ERR_NOT_FOUND;
 	}
-	buf[entry->length] = '\0';
-
-	char prefix[24];
-	const int n = snprintf(prefix, sizeof(prefix), RECORD_PREFIX "%" PRIu32 ",", entry->id);
-	if (strncmp(buf, prefix, (size_t)n) != 0 || buf[entry->length - 1] != '\n')
-	{
-		return ESP_ERR_NOT_FOUND;
-	}
+	*data_len = h.data_len;
 	return ESP_OK;
 }
 

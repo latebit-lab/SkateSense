@@ -14,14 +14,15 @@
  * Captures are only produced while ARMED (the recorder drives
  * imu_set_capture_enabled()); one arriving in any other state is freed.
  *
- * Storage: each labelled sample is appended to /data/dataset.jsonl on
- * LittleFS (fsync'ed before the label is acknowledged) and indexed in
- * PSRAM; the index is rebuilt from the file on boot. Deletions:
+ * Storage: each labelled sample is appended to /data/dataset.bin on
+ * LittleFS as a binary record (JSON metadata + raw int16 samples + CRC32,
+ * see dataset_store.h), fsync'ed before the label is acknowledged, and
+ * indexed in PSRAM; the index is rebuilt from the file on boot. Deletions:
  *  - the record at the end of the file (always the case for "undo" right
  *    after labelling) is removed by truncating the file;
- *  - any other record gets a tombstone line {"deleted":<id>} appended, and
- *    the file is compacted (rewritten without dead lines) on the next
- *    boot or with the "compact" command, if there is room for the copy.
+ *  - any other record gets a tombstone record appended, and the file is
+ *    compacted (rewritten without dead records) on the next boot or with
+ *    the "compact" command, if there is room for the copy.
  * Sample ids are never reused (the counter lives in NVS).
  *
  * The read API below is thread-safe (one mutex around the shared state)
@@ -47,11 +48,8 @@ extern "C" {
 
 #define REC_RIDER_MAX		32		// bytes including NUL (UTF-8)
 #define REC_NOTICE_MAX		96
-#define REC_LINE_MAX		(12 * 1024)	// upper bound of one dataset.jsonl line
-
-// In a dataset.jsonl record line, everything before this key is the JSON
-// metadata object (minus its closing brace); the base64 payload follows.
-#define REC_JSONL_DATA_KEY	",\"data_b64\":\""
+#define REC_META_MAX		1024				// max metadata JSON per record (bytes, without NUL)
+#define REC_DATA_MAX		(4 * 500 * 12)		// max sample bytes per record (n x 6 int16)
 
 typedef enum {
 	REC_STATE_IDLE = 0,			// no session
@@ -170,7 +168,7 @@ typedef struct {
 	uint32_t count;
 } recorder_count_t;
 
-/** Where a record lives in dataset.jsonl (for the export). */
+/** Where a record lives in dataset.bin (for the export). */
 typedef struct {
 	uint32_t id;
 	uint32_t offset;
@@ -179,7 +177,8 @@ typedef struct {
 
 /**
  * Initializes the label catalog, mounts LittleFS, loads the id counter
- * from NVS and rebuilds the index from dataset.jsonl (compacting it if it
+ * from NVS, converts a firmware-0.1.0 dataset.jsonl if present, and
+ * rebuilds the index from dataset.bin (compacting it if it
  * has tombstones). Requires nvs_init_storage().
  * @param capture_q  queue of capture_t* filled by imu_task
  */
@@ -216,11 +215,14 @@ esp_err_t recorder_get_pending_preview(uint32_t *seq, uint16_t *trigger_index, i
 esp_err_t recorder_export_snapshot(recorder_export_entry_t **out, size_t *count);
 
 /**
- * Reads one record line (NUL-terminated, '\n' included) into @p buf.
- * @return ESP_ERR_NOT_FOUND if the record moved or was deleted since the
- *         snapshot (the caller should skip it).
+ * Reads and verifies one record: @p meta receives its metadata JSON object
+ * (NUL-terminated, meta_cap >= REC_META_MAX + 1), @p data the raw samples
+ * (n x 6 int16 little-endian, data_cap >= REC_DATA_MAX).
+ * @return ESP_ERR_NOT_FOUND if the record moved, was deleted or is damaged
+ *         (the caller should skip it).
  */
-esp_err_t recorder_read_record_line(const recorder_export_entry_t *entry, char *buf, size_t cap);
+esp_err_t recorder_read_record(const recorder_export_entry_t *entry, char *meta, size_t meta_cap,
+							   uint8_t *data, size_t data_cap, size_t *data_len);
 
 const char *recorder_state_str(rec_state_t state);
 

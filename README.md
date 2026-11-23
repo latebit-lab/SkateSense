@@ -8,7 +8,7 @@ the skatepark. The result is a dataset for training a trick classifier in
 - Plain C, ESP-IDF **v6.1** + FreeRTOS, target **ESP32 (ESP32-WROVER, 4 MB flash, 4 MB PSRAM)**
 - MPU6050 at 200 Hz (DLPF 98 Hz, +-2000 dps, +-16 g), read from its FIFO on data-ready interrupts
 - Phone web app (offline, embedded in the firmware) over a WebSocket: live chart, labelling, dataset, settings
-- Dataset on LittleFS (`/data/dataset.jsonl`), written with fsync before a label is acknowledged, so a slam that resets the board loses nothing
+- Dataset on LittleFS (`/data/dataset.bin`, binary records with CRC32), written with fsync before a label is acknowledged, so a slam that resets the board loses nothing
 - Export as one JSON file, then convert it to Edge Impulse CSVs with `tools/export_to_edge_impulse.py`
 
 ## Architecture
@@ -24,7 +24,7 @@ the skatepark. The result is a dataset for training a trick classifier in
                   ├──(capture queue: capture_t*)──────────► recorder_task (prio 6)
                   │                                          │ owns the dataset + label catalog
                   │                                          │ IDLE → ARMED → PENDING_LABEL → ARMED
-                  │                                          │ /data/dataset.jsonl (LittleFS) + PSRAM index
+                  │                                          │ /data/dataset.bin (LittleFS) + PSRAM index  
                   │                                          │ NVS: id counter (via flash_storage)
                   │                     (cmd queue) ────────►│
                   │                          ▲               │(events: state / capture / dataset / labels)
@@ -102,10 +102,10 @@ and PSRAM, the dataset index and, once connected, the IP address.
 | nvs | 0x9000 | 20 KB | Wi-Fi credentials, IMU calibration + mount orientation, thresholds, label lists, next sample id |
 | otadata | 0xe000 | 8 KB | |
 | ota_0 / ota_1 | 0x10000 / 0x140000 | 1.19 MB each | app is ~984 KB (19 % headroom) |
-| storage (LittleFS) | 0x270000 | 1.56 MB | dataset: ~8.3 KB per sample → **~185 samples**, then export + *Clear all* |
+| storage (LittleFS) | 0x270000 | 1.56 MB | dataset: ~6.1 KB per sample → **~250 samples**, then export + *Clear all* |
 
 The dataset never goes to NVS. If you need more samples per session, drop OTA
-(one 1.19 MB factory slot → about 140 more samples) or use a 8/16 MB module.
+(one 1.19 MB factory slot → about 190 more samples) or use a 8/16 MB module.
 
 ## At the skatepark
 
@@ -231,22 +231,29 @@ python3 tools/mock_device.py --port 8080 --pending    # http://localhost:8080/
 
 ## Storage details
 
-`/data/dataset.jsonl`, one JSON object per line:
+`/data/dataset.bin`: an append-only sequence of binary records (format in
+[`components/recorder/dataset_store.h`](components/recorder/dataset_store.h)):
 
 ```
-{"id":12,"trick":"kickflip","quality":"clean","rider":"Ann","obstacle":"flat","t_unix_ms":...,"trigger_index":200,
- "uptime_ms":...,"peak_gyro_dps":812.3,"peak_acc_g":5.12,"trigger":"gyro","n":500,"data_b64":"<6000 bytes>"}
+header 20 B   magic "SSK1", type (1 = sample, 2 = tombstone), version, meta_len, id, data_len, CRC32
+meta          {"id":12,"trick":"kickflip","quality":"clean","rider":"Ann","obstacle":"flat","t_unix_ms":...,
+               "trigger_index":200,"uptime_ms":...,"peak_gyro_dps":812.3,"peak_acc_g":5.12,"trigger":"gyro","n":500}
+data          500 x 6 int16 little-endian (ax ay az gx gy gz) = 6000 B
 ```
 
-`data_b64` is base64 of the 500×6 int16 little-endian samples (8 KB per line instead of ~20 KB
-as JSON arrays; flash is the scarce resource). The export expands it.
+One sample is ~6.05 KB (the JSON-array form would be ~20 KB; flash is the scarce resource).
+The export turns the records back into the JSON document above.
 
-- **Undo** of the last sample truncates the file (that line is always at the end).
-- **Delete** of any other sample appends a tombstone `{"deleted":<id>}`; dead lines are removed
+- **Undo** of the last sample truncates the file (that record is always at the end).
+- **Delete** of any other sample appends a tombstone record; dead records are removed
   on the next boot or with *Dataset → Compact storage*, provided there is room for the copy
   (otherwise export + *Clear all*).
-- A torn last line (power lost mid-write) is cut off at boot; the index is rebuilt from the file.
+- At boot every record is verified (CRC32). A damaged record is skipped, the scan resynchronises on
+  the next valid record after corrupt bytes, and a torn tail (power lost mid-write) is cut off.
 - Sample ids are never reused (counter in NVS, cross-checked against the file at boot).
+- Firmware 0.1.0 stored base64 text in `/data/dataset.jsonl`. It is converted automatically at the
+  first boot of a newer firmware (the old file is deleted only after a complete conversion; if the
+  partition is too full for the copy, recording stays disabled and the old file is kept).
 
 ## WebSocket protocol
 

@@ -627,7 +627,7 @@ function renderDatasetStats() {
   $("dsTotal").textContent = s.total;
   const pct = s.fs_total ? Math.round((s.fs_used / s.fs_total) * 100) : 0;
   $("dsUsed").textContent = s.fs_total ? `${pct}%` : "-";
-  const perSample = s.total ? s.file_bytes / s.total : 8500;
+  const perSample = s.total ? s.file_bytes / s.total : 6100;
   const left = s.fs_total ? Math.max(0, Math.floor((s.fs_total - s.fs_used - 16384) / perSample)) : 0;
   $("dsLeft").textContent = s.fs_total ? left : "-";
   const bar = $("dsBar");

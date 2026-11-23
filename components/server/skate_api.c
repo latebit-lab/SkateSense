@@ -27,7 +27,6 @@
 #include "imu.h"
 #include "labels.h"
 #include "recorder.h"
-#include "sense_base64.h"
 #include "tasks_common.h"
 #include "wifi_app.h"
 
@@ -44,7 +43,6 @@ static const char TAG[] = "skate_api";
 #define COUNTS_MAX_ROWS			256
 #define POST_TIMEOUT_MS			200
 #define EXPORT_CHUNK_SIZE		4096
-#define EXPORT_RAW_MAX			(4 * IMU_CAPTURE_LEN * sizeof(imu_sample_t))	// headroom for longer windows
 #define RESTART_DELAY_US		1000000
 
 // Set once: s_live_q in skate_api_init() (before the server starts),
@@ -914,30 +912,22 @@ static void out_printf(chunk_out_t *o, const char *fmt, ...)
 	}
 }
 
-/** Writes one record as {meta..., "data":[[...],...]}. @return false if the line is malformed. */
-static bool export_record(chunk_out_t *o, const char *line, size_t len, uint8_t *raw, bool first)
+/**
+ * Writes one record as {meta..., "data":[[...],...]}: the stored metadata
+ * object without its closing brace, then the samples as JSON arrays.
+ * @return false if the metadata is malformed.
+ */
+static bool export_record(chunk_out_t *o, const char *meta, const uint8_t *raw, size_t bytes, bool first)
 {
-	const char *key = strstr(line, REC_JSONL_DATA_KEY);
-	if (key == NULL || len < 4)
+	size_t meta_len = strlen(meta);
+	if (meta_len < 2 || meta[0] != '{' || meta[meta_len - 1] != '}' || (bytes % sizeof(imu_sample_t)) != 0)
 	{
 		return false;
 	}
-	const char *b64 = key + strlen(REC_JSONL_DATA_KEY);
-	const char *end = line + len - 3;	// points at "}\n
-	if (end < b64 || strncmp(end, "\"}\n", 3) != 0)
-	{
-		return false;
-	}
-	const int bytes = sense_base64_decode(b64, (size_t)(end - b64), raw, EXPORT_RAW_MAX);
-	if (bytes < 0 || (bytes % (int)sizeof(imu_sample_t)) != 0)
-	{
-		return false;
-	}
-
 	if (!first) out_write(o, ",", 1);
-	out_write(o, line, (size_t)(key - line));	// metadata object without its closing brace
+	out_write(o, meta, meta_len - 1);
 	out_write(o, ",\"data\":[", 9);
-	const size_t n = (size_t)bytes / sizeof(imu_sample_t);
+	const size_t n = bytes / sizeof(imu_sample_t);
 	for (size_t i = 0; i < n; i++)
 	{
 		int16_t v[IMU_AXES];
@@ -952,12 +942,12 @@ static esp_err_t export_handler(httpd_req_t *req)
 {
 	recorder_export_entry_t *entries = NULL;
 	size_t n = 0;
-	char *line = heap_caps_malloc(REC_LINE_MAX, MALLOC_CAP_SPIRAM);
-	uint8_t *raw = heap_caps_malloc(EXPORT_RAW_MAX, MALLOC_CAP_SPIRAM);
+	char *meta = heap_caps_malloc(REC_META_MAX + 1, MALLOC_CAP_SPIRAM);
+	uint8_t *raw = heap_caps_malloc(REC_DATA_MAX, MALLOC_CAP_SPIRAM);
 	char *chunk = heap_caps_malloc(EXPORT_CHUNK_SIZE, MALLOC_CAP_SPIRAM);
-	if (line == NULL || raw == NULL || chunk == NULL || recorder_export_snapshot(&entries, &n) != ESP_OK)
+	if (meta == NULL || raw == NULL || chunk == NULL || recorder_export_snapshot(&entries, &n) != ESP_OK)
 	{
-		heap_caps_free(line);
+		heap_caps_free(meta);
 		heap_caps_free(raw);
 		heap_caps_free(chunk);
 		httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Out of memory");
@@ -1005,8 +995,9 @@ static esp_err_t export_handler(httpd_req_t *req)
 	size_t written = 0, skipped = 0;
 	for (size_t i = 0; i < n && !o.failed; i++)
 	{
-		if (recorder_read_record_line(&entries[i], line, REC_LINE_MAX) != ESP_OK ||
-			!export_record(&o, line, entries[i].length, raw, written == 0))
+		size_t bytes = 0;
+		if (recorder_read_record(&entries[i], meta, REC_META_MAX + 1, raw, REC_DATA_MAX, &bytes) != ESP_OK ||
+			!export_record(&o, meta, raw, bytes, written == 0))
 		{
 			skipped++;
 			continue;
@@ -1021,7 +1012,7 @@ static esp_err_t export_handler(httpd_req_t *req)
 	}
 
 	free(entries);
-	heap_caps_free(line);
+	heap_caps_free(meta);
 	heap_caps_free(raw);
 	heap_caps_free(chunk);
 

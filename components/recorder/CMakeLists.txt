@@ -9,4 +9,5 @@ idf_component_register(
         heap
         log
         vfs
+        esp_rom
 )
