@@ -1,0 +1,82 @@
+menu "SkateSense IMU (MPU6050)"
+
+    comment "Classic ESP32 / WROVER: do NOT use GPIO6-11 (SPI flash) or GPIO16-17 (PSRAM)."
+
+    config IMU_I2C_PORT
+        int "I2C port number"
+        range 0 1
+        default 0
+
+    config IMU_I2C_SDA_GPIO
+        int "MPU6050 SDA GPIO"
+        range 0 39
+        default 21
+        help
+            GPIO connected to the MPU6050 SDA pin. The ESP32 default I2C
+            pins are SDA=21 / SCL=22. GPIO34-39 are input-only and cannot
+            be used for SDA/SCL.
+
+    config IMU_I2C_SCL_GPIO
+        int "MPU6050 SCL GPIO"
+        range 0 39
+        default 22
+
+    config IMU_INT_GPIO
+        int "MPU6050 INT (data-ready) GPIO"
+        range -1 39
+        default 4
+        help
+            GPIO connected to the MPU6050 INT pin (data-ready pulse, active
+            high). Set -1 if INT is not wired: the IMU task then drains the
+            MPU FIFO on a timer (IMU_POLL_MS) instead, with no sample loss
+            but higher latency for the live chart.
+
+    config IMU_I2C_ADDRESS
+        hex "MPU6050 I2C address"
+        default 0x68
+        help
+            0x68 with AD0 tied low (GY-521 default), 0x69 with AD0 high.
+
+    config IMU_I2C_HZ
+        int "I2C SCL frequency (Hz)"
+        default 400000
+
+    config IMU_POLL_MS
+        int "FIFO drain timeout (ms)"
+        range 10 200
+        default 50
+        help
+            Maximum time the IMU task waits for a data-ready interrupt
+            before draining the FIFO anyway. The MPU FIFO holds 85 samples
+            (425 ms at 200 Hz), so anything well below that is safe.
+
+    config IMU_GYRO_THRESHOLD_DPS
+        int "Default trigger threshold: |gyro| (dps)"
+        range 50 2000
+        default 300
+        help
+            Capture trigger when the gyro vector magnitude exceeds this.
+            Adjustable at runtime from the web app (persisted in NVS).
+
+    config IMU_ACC_THRESHOLD_CG
+        int "Default trigger threshold: | |acc| - 1 g | (centi-g)"
+        range 50 1500
+        default 250
+        help
+            Capture trigger when the accelerometer magnitude deviates from
+            1 g by more than this, in hundredths of g (250 = 2.5 g).
+            Adjustable at runtime from the web app (persisted in NVS).
+
+    config IMU_REFRACTORY_MS
+        int "Trigger refractory period (ms)"
+        range 0 10000
+        default 1500
+
+    config IMU_LIVE_DECIMATION
+        int "Live chart decimation (every Nth sample)"
+        range 1 50
+        default 8
+        help
+            Every Nth sample goes to the browser live chart (8 -> 25 Hz).
+
+endmenu
