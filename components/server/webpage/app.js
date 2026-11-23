@@ -1,6 +1,13 @@
-// When the device serves this page (SoftAP 192.168.111.1 or its home-network
-// IP), talk to whichever address it was opened from. Only a locally opened
-// copy (file://) falls back to the Orio SoftAP ("Orio-Setup") default address.
+// SkateSense web app - vanilla JS, no external dependencies (works fully offline).
+//
+// Skateboard features talk to the device over one WebSocket (/ws, protocol in
+// components/server/skate_api.h). Wi-Fi configuration and OTA keep the REST
+// endpoints of the reused server component. The export is a plain download
+// (GET /api/export).
+
+// When the device serves this page (its hotspot IP, skatesense.local or the
+// SoftAP 192.168.111.1), talk to whichever address it was opened from. Only a
+// locally opened copy (file://) falls back to the SoftAP default address.
 const SERVED_BY_DEVICE = location.protocol.startsWith("http");
 let API_URL = SERVED_BY_DEVICE ? location.origin : "http://192.168.111.1";
 
@@ -16,470 +23,777 @@ function statusIcon(ok, message) {
   return `<svg class="icon"><use href="#${icon}"></use></svg>${message}`;
 }
 
+const $ = id => document.getElementById(id);
 
-// OTA elements
-const fileInput = document.getElementById("selected_file");
-const btnUpdate = document.getElementById("btnUpdate");
-const fileInfo = document.getElementById("file_info");
-const otaStatus = document.getElementById("ota_update_status");
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
 
-// Network elements
-const btnSaveNetwork = document.getElementById("btnSaveNetwork");
-const ssidInput = document.getElementById("ssid");
-const passwordInput = document.getElementById("password");
-const networkStatus = document.getElementById("network_status");
+/** "pop_shove_it" -> "Pop shove it" */
+function pretty(name) {
+  const s = String(name).replace(/_/g, " ");
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
 
-// Wake word elements
-const btnSaveWakeWord = document.getElementById("btnSaveWakeWord");
-const wakewordStatus = document.getElementById("wakeword_status");
-const engineRadios = document.getElementsByName("wakeword_engine");
-const thresholdSlider = document.getElementById("thresholdSlider");
-const thresholdValue = document.getElementById("thresholdValue");
-const thresholdStatus = document.getElementById("threshold_status");
+function fmtBytes(b) {
+  if (b >= 1048576) return (b / 1048576).toFixed(2) + " MB";
+  if (b >= 1024) return Math.round(b / 1024) + " KB";
+  return b + " B";
+}
 
-// Debug elements
-const btnSelftest = document.getElementById("btnSelftest");
-const selftestResult = document.getElementById("selftest_result");
-const recordDuration = document.getElementById("recordDuration");
-const btnRecord = document.getElementById("btnRecord");
-const recordStatus = document.getElementById("record_status");
-const recordingPlayer = document.getElementById("recordingPlayer");
-const btnPlayOnDevice = document.getElementById("btnPlayOnDevice");
-const wavFileInput = document.getElementById("wavFileInput");
-const btnPlayWav = document.getElementById("btnPlayWav");
-const playWavStatus = document.getElementById("play_wav_status");
-const btnSendPrompt = document.getElementById("btnSendPrompt");
-const promptStatus = document.getElementById("prompt_status");
-const promptResponsePlayer = document.getElementById("promptResponsePlayer");
-const volumeSlider = document.getElementById("volumeSlider");
-const volumeValue = document.getElementById("volumeValue");
-const volumeStatus = document.getElementById("volume_status");
+// ======================================================================
+// App state
+// ======================================================================
 
-const otaProgress = document.getElementById("ota_progress");
+const LS = {
+  get: (k, d) => { try { const v = localStorage.getItem("ss_" + k); return v === null ? d : v; } catch (e) { return d; } },
+  set: (k, v) => { try { localStorage.setItem("ss_" + k, v); } catch (e) { /* private mode */ } },
+};
+
+const app = {
+  hello: null,           // firmware constants
+  labels: { trick: [], quality: [] },
+  state: null,           // last "state" message
+  previewSeq: 0,         // seq of the capture currently shown in the label panel
+  noticeSeq: null,
+  samplesRev: -1,        // dataset rev of the rendered sample list
+  samples: [],
+  live: [],              // recent live samples [ax,ay,az,gx,gy,gz]
+  liveDirty: false,
+  preview: null,         // { d: [...], trig }
+};
+const LIVE_POINTS = 250;   // 10 s at 25 Hz
+
+const QUALITY_CLASS = { clean: "q-clean", sketchy: "q-sketchy", fail: "q-fail", bail: "q-bail" };
+
+// ======================================================================
+// WebSocket with automatic reconnect
+// ======================================================================
+
+let ws = null;
+let wsRetryMs = 1000;
+let wsLastRx = 0;
+let wsRetryTimer = null;
+
+function wsUrl() {
+  return API_URL.replace(/^http/, "ws") + "/ws";
+}
+
+function connect() {
+  clearTimeout(wsRetryTimer);
+  try { ws = new WebSocket(wsUrl()); } catch (e) { scheduleReconnect(); return; }
+
+  ws.onopen = () => {
+    wsRetryMs = 1000;
+    wsLastRx = Date.now();
+    setConnected(true);
+    send({ cmd: "hello" });
+  };
+  ws.onmessage = ev => {
+    wsLastRx = Date.now();
+    let msg;
+    try { msg = JSON.parse(ev.data); } catch (e) { console.warn("bad frame", e); return; }
+    handleMessage(msg);
+  };
+  ws.onclose = () => { setConnected(false); scheduleReconnect(); };
+  ws.onerror = () => { try { ws.close(); } catch (e) { /* ignore */ } };
+}
+
+function scheduleReconnect() {
+  clearTimeout(wsRetryTimer);
+  wsRetryTimer = setTimeout(connect, wsRetryMs);
+  wsRetryMs = Math.min(wsRetryMs * 2, 5000);
+}
+
+// The device sends a state heartbeat every 2 s; silence means the link is
+// gone (e.g. walked out of hotspot range) even if the socket looks open.
+setInterval(() => {
+  if (ws && ws.readyState === WebSocket.OPEN && Date.now() - wsLastRx > 6000) {
+    console.log("WebSocket silent - reconnecting");
+    try { ws.close(); } catch (e) { /* ignore */ }
+    setConnected(false);
+    scheduleReconnect();
+  }
+}, 2000);
+
+// Phones suspend background tabs; reconnect immediately when back.
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && (!ws || ws.readyState !== WebSocket.OPEN)) connect();
+});
+
+function send(obj) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) {
+    toast("Not connected - wait for reconnect", "warn");
+    return false;
+  }
+  ws.send(JSON.stringify(obj));
+  return true;
+}
+
+function setConnected(on) {
+  const c = $("conn");
+  c.className = "conn " + (on ? "on" : "off");
+  c.textContent = on ? "connected" : "offline";
+  document.querySelectorAll("[data-needs-ws]").forEach(el => { el.disabled = !on; });
+  if (!on) renderBanner();
+}
+
+function handleMessage(m) {
+  switch (m.t) {
+    case "hello":   onHello(m); break;
+    case "labels":  setLabels(m.labels); break;
+    case "state":   onState(m); break;
+    case "live":    onLive(m.d); break;
+    case "capture": onCapture(m); break;
+    case "samples": onSamples(m); break;
+    case "info":    onInfo(m); break;
+    case "error":   toast(m.msg, "error"); break;
+    default: break;
+  }
+}
+
+// ======================================================================
+// Toast
+// ======================================================================
+
+let toastTimer = null;
+function toast(msg, level = "info") {
+  const t = $("toast");
+  t.textContent = msg;
+  t.className = "toast " + level;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.add("hidden"), level === "error" ? 5000 : 3000);
+}
+
+// ======================================================================
+// Labels (dropdowns, quality buttons, editor)
+// ======================================================================
+
+function onHello(m) {
+  app.hello = m;
+  setLabels(m.labels);
+  const tl = m.thr_limits;
+  if (tl) {
+    $("thrGyro").min = tl.gyro[0]; $("thrGyro").max = tl.gyro[1];
+    $("thrAcc").min = tl.acc[0];   $("thrAcc").max = tl.acc[1];
+  }
+  $("riderInput").maxLength = m.rider_max || 31;
+}
+
+function fillSelect(sel, names, preferred) {
+  const current = preferred !== undefined ? preferred : sel.value;
+  sel.innerHTML = names.map(n => `<option value="${esc(n)}">${esc(pretty(n))}</option>`).join("");
+  if (names.includes(current)) sel.value = current;
+}
+
+function setLabels(labels) {
+  app.labels = labels;
+  const s = app.state;
+  const session = s && s.session;
+  fillSelect($("trickSelect"), labels.trick, session ? s.trick : LS.get("trick", $("trickSelect").value));
+  renderQualityButtons();
+  renderLabelsEditor();
+  renderDatasetFilter();
+  renderCounts();
+}
+
+function renderQualityButtons() {
+  $("qualityButtons").innerHTML = app.labels.quality
+    .map(q => `<button class="btn ${QUALITY_CLASS[q] || ""}" data-quality="${esc(q)}" data-needs-ws>${esc(pretty(q))}</button>`)
+    .join("");
+}
+
+$("qualityButtons").addEventListener("click", ev => {
+  const b = ev.target.closest("button[data-quality]");
+  if (!b) return;
+  // Apply the trick currently in the dropdown (may have been corrected after landing).
+  const trick = $("trickSelect").value;
+  if (app.state && trick !== app.state.trick) send({ cmd: "select_trick", trick });
+  send({ cmd: "label", quality: b.dataset.quality });
+});
+
+/** Normalizes user input into a label name: lowercase, [a-z0-9_]. */
+function toLabelName(s) {
+  const max = (app.hello && app.hello.label_name_max) || 23;
+  return s.trim().toLowerCase()
+    .normalize("NFD").replace(/[̀-ͯ]/g, "")
+    .replace(/[\s\-]+/g, "_").replace(/[^a-z0-9_]/g, "")
+    .slice(0, max);
+}
+
+function renderLabelsEditor() {
+  const cats = ["trick", "quality"];
+  $("labelsEditor").innerHTML = cats.map(cat => {
+    const names = app.labels[cat] || [];
+    const rows = names.map((n, i) => `
+      <div class="label-row">
+        <span>${esc(pretty(n))} <small class="muted">${esc(n)}</small></span>
+        <button data-op="move" data-cat="${cat}" data-name="${esc(n)}" data-dir="-1" ${i === 0 ? "disabled" : ""} aria-label="Move up">&uarr;</button>
+        <button data-op="move" data-cat="${cat}" data-name="${esc(n)}" data-dir="1" ${i === names.length - 1 ? "disabled" : ""} aria-label="Move down">&darr;</button>
+        <button class="rm" data-op="remove" data-cat="${cat}" data-name="${esc(n)}" ${names.length <= 1 ? "disabled" : ""} aria-label="Remove">&times;</button>
+      </div>`).join("");
+    return `
+      <div class="label-cat">
+        <h3>${cat === "trick" ? "Tricks (Edge Impulse classes)" : "Landing qualities"}</h3>
+        ${rows}
+        <div class="label-add">
+          <input type="text" placeholder="New ${cat}" data-add-input="${cat}" autocomplete="off" autocapitalize="none">
+          <button class="btn small" data-op="add" data-cat="${cat}" data-needs-ws>Add</button>
+        </div>
+        <button class="linklike" data-op="reset" data-cat="${cat}">Reset ${cat} list to defaults</button>
+      </div>`;
+  }).join("");
+}
+
+$("labelsEditor").addEventListener("click", ev => {
+  const b = ev.target.closest("button[data-op]");
+  if (!b) return;
+  const { op, cat, name } = b.dataset;
+  if (op === "add") {
+    const input = document.querySelector(`[data-add-input="${cat}"]`);
+    const n = toLabelName(input.value);
+    if (!n) { toast("Use letters, digits or _", "warn"); return; }
+    if (send({ cmd: "label_add", cat, name: n })) input.value = "";
+  } else if (op === "remove") {
+    if (confirm(`Remove ${cat} "${pretty(name)}"? Samples already recorded keep it.`)) send({ cmd: "label_remove", cat, name });
+  } else if (op === "move") {
+    send({ cmd: "label_move", cat, name, dir: Number(b.dataset.dir) });
+  } else if (op === "reset") {
+    if (confirm(`Reset the ${cat} list to the firmware defaults?`)) send({ cmd: "label_reset", cat });
+  }
+});
+
+$("labelsEditor").addEventListener("keydown", ev => {
+  if (ev.key === "Enter" && ev.target.dataset.addInput) {
+    document.querySelector(`button[data-op="add"][data-cat="${ev.target.dataset.addInput}"]`).click();
+  }
+});
+
+// ======================================================================
+// Record tab
+// ======================================================================
+
+$("riderInput").value = LS.get("rider", "");
+
+function sessionMeta() {
+  return {
+    rider: $("riderInput").value.trim(),
+    trick: $("trickSelect").value,
+  };
+}
+
+function rememberMeta() {
+  const m = sessionMeta();
+  LS.set("rider", m.rider); LS.set("trick", m.trick);
+}
+
+$("btnSession").addEventListener("click", () => {
+  const s = app.state;
+  if (s && s.session) {
+    if (s.pending && !confirm("A capture is waiting for a label. Stop anyway (it will be discarded)?")) return;
+    send({ cmd: "session_stop" });
+    return;
+  }
+  const m = sessionMeta();
+  if (!m.rider) { toast("Enter the rider name", "warn"); $("riderInput").focus(); return; }
+  rememberMeta();
+  send(Object.assign({ cmd: "session_start", unix_ms: Date.now() }, m));
+});
+
+// Renaming the rider during a session updates the session (same command).
+$("riderInput").addEventListener("change", () => {
+  rememberMeta();
+  if (app.state && app.state.session && sessionMeta().rider) {
+    send(Object.assign({ cmd: "session_start", unix_ms: Date.now() }, sessionMeta()));
+  }
+});
+
+$("trickSelect").addEventListener("change", () => {
+  rememberMeta();
+  if (app.state && app.state.session) send({ cmd: "select_trick", trick: $("trickSelect").value });
+  renderCounts();
+});
+
+$("btnSkip").addEventListener("click", () => send({ cmd: "skip" }));
+function undo() {
+  const s = app.state;
+  if (!s || !s.last_id) { toast("Nothing to undo", "warn"); return; }
+  if (confirm(`Undo the last saved sample (#${s.last_id})?`)) send({ cmd: "undo" });
+}
+$("btnUndo").addEventListener("click", undo);
+$("btnUndoPanel").addEventListener("click", undo);
+
+function onState(s) {
+  const prev = app.state;
+  app.state = s;
+
+  // Notice -> toast (skip the one already shown before a reconnect)
+  if (app.noticeSeq !== null && s.notice.seq !== app.noticeSeq && s.notice.msg) toast(s.notice.msg, s.notice.level);
+  app.noticeSeq = s.notice.seq;
+
+  // Keep the selects in sync with the device while a session runs
+  // (another phone may have changed them).
+  if (s.session) {
+    if (document.activeElement !== $("trickSelect")) $("trickSelect").value = s.trick;
+    if (document.activeElement !== $("riderInput") && s.rider) $("riderInput").value = s.rider;
+  }
+
+  // Capture handling: request the preview if we have not seen this capture.
+  if (s.pending) {
+    if (app.previewSeq !== s.pending.seq) send({ cmd: "get_capture" });
+  } else {
+    app.previewSeq = 0;
+    app.preview = null;
+  }
+
+  // Thresholds (do not overwrite while the user is typing)
+  if (document.activeElement !== $("thrGyro")) $("thrGyro").value = s.thr.gyro_dps;
+  if (document.activeElement !== $("thrAcc")) $("thrAcc").value = s.thr.acc_g;
+  $("btnCalibrate").disabled = s.calibrating;
+  $("btnCalibrate").textContent = s.calibrating ? "Calibrating... keep still" : "Calibrate";
+
+  renderBanner();
+  renderLabelPanel();
+  if (!prev || prev.rev !== s.rev || prev.total !== s.total || JSON.stringify(prev.counts) !== JSON.stringify(s.counts)) renderCounts();
+  renderDatasetStats();
+  if (s.rev !== app.samplesRev && activeTab() === "dataset") send({ cmd: "get_samples" });
+}
+
+function renderBanner() {
+  const b = $("statusBanner"), t = $("statusText"), sub = $("statusSub");
+  const s = app.state;
+  const online = ws && ws.readyState === WebSocket.OPEN;
+  if (!online || !s) {
+    b.className = "banner offline"; t.textContent = "OFFLINE";
+    sub.textContent = "Reconnecting... captures are kept on the device";
+    return;
+  }
+  if (s.calibrating) { b.className = "banner idle"; t.textContent = "CALIBRATING"; sub.textContent = "Keep the board flat and still"; }
+  else if (!s.imu.ok) { b.className = "banner offline"; t.textContent = "NO IMU"; sub.textContent = "MPU6050 not found - check wiring (Settings > Device)"; }
+  else if (s.state === "PENDING_LABEL") { b.className = "banner pending"; t.textContent = "CAPTURED"; sub.textContent = "Choose a label below"; }
+  else if (s.state === "ARMED") { b.className = "banner armed"; t.textContent = "ARMED"; sub.textContent = `${pretty(s.trick)} - go!`; }
+  else { b.className = "banner idle"; t.textContent = "IDLE"; sub.textContent = "Start a session to arm the trigger"; }
+
+  const btn = $("btnSession");
+  btn.textContent = s.session ? "Stop session" : "Start session";
+  btn.className = "btn big " + (s.session ? "stop" : "primary");
+}
+
+function renderLabelPanel() {
+  const s = app.state;
+  const panel = $("labelPanel");
+  if (!s || !s.pending) { panel.classList.add("hidden"); return; }
+  panel.classList.remove("hidden");
+  const p = s.pending;
+  $("captureInfo").textContent = `Capture #${p.seq} - peak ${p.peak_gyro} dps / ${p.peak_acc} g (${p.trigger})`;
+  $("autoSkip").textContent = p.auto_skip_ms > 0 ? `auto-skip in ${Math.ceil(p.auto_skip_ms / 1000)} s` : "";
+  if (app.preview) drawChart($("previewChart"), app.preview.d, { trigger: app.preview.trig });
+}
+
+function onCapture(m) {
+  const isNew = m.seq !== app.previewSeq;
+  app.previewSeq = m.seq;
+  app.preview = { d: m.d, trig: m.trigger_index };
+  renderLabelPanel();
+  if (isNew) {
+    if (navigator.vibrate) navigator.vibrate([150, 80, 150]);
+    if (activeTab() === "record") $("labelPanel").scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+}
+
+function renderCounts() {
+  const s = app.state;
+  const counts = (s && s.counts) || [];
+  const tricks = [...app.labels.trick];
+  const quals = [...app.labels.quality];
+  for (const [t, q] of counts) {
+    if (!tricks.includes(t)) tricks.push(t);
+    if (!quals.includes(q)) quals.push(q);
+  }
+  const map = {};
+  for (const [t, q, n] of counts) map[t + "|" + q] = n;
+  const cur = $("trickSelect").value;
+  let html = `<table><thead><tr><th>Trick</th>${quals.map(q => `<th class="num">${esc(pretty(q))}</th>`).join("")}<th class="num">Total</th></tr></thead><tbody>`;
+  for (const t of tricks) {
+    let total = 0;
+    const cells = quals.map(q => { const n = map[t + "|" + q] || 0; total += n; return `<td class="num ${n ? "" : "zero"}">${n}</td>`; }).join("");
+    html += `<tr class="${t === cur ? "current" : ""}"><td>${esc(pretty(t))}</td>${cells}<td class="num"><b>${total}</b></td></tr>`;
+  }
+  html += "</tbody></table>";
+  $("countsTable").innerHTML = html;
+}
+
+// ======================================================================
+// Charts (canvas)
+// ======================================================================
+
+const AXIS_COLORS = ["#ff5c5c", "#4cff7a", "#4cb8ff"];
+
+function onLive(rows) {
+  for (const r of rows) app.live.push(r);
+  if (app.live.length > LIVE_POINTS) app.live.splice(0, app.live.length - LIVE_POINTS);
+  app.liveDirty = true;
+}
+
+function frame() {
+  if (app.liveDirty && activeTab() === "record" && !document.hidden) {
+    drawChart($("liveChart"), app.live, { points: LIVE_POINTS });
+    app.liveDirty = false;
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+/**
+ * Two stacked panels: acceleration (g) on top, angular rate (dps) below,
+ * X/Y/Z colored. Ranges grow with the data (min +-2 g / +-250 dps).
+ */
+function drawChart(canvas, data, opts = {}) {
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+  }
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+
+  const accLsb = (app.hello && app.hello.acc_lsb_per_g) || 2048;
+  const gyrLsb = (app.hello && app.hello.gyro_lsb_per_dps) || 16.4;
+  const n = opts.points || data.length;
+  const panelH = (h - 6) / 2;
+  const panels = [
+    { off: 0, scale: accLsb, min: 2, unit: "g", y0: 0 },
+    { off: 3, scale: gyrLsb, min: 250, unit: "dps", y0: panelH + 6 },
+  ];
+
+  ctx.font = "12px system-ui, sans-serif";
+  for (const p of panels) {
+    let peak = p.min;
+    for (const r of data) for (let a = 0; a < 3; a++) peak = Math.max(peak, Math.abs(r[p.off + a] / p.scale));
+    const range = niceRange(peak);
+    const yOf = v => p.y0 + panelH / 2 - (v / range) * (panelH / 2 - 4);
+
+    ctx.strokeStyle = "#333"; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(0, yOf(0)); ctx.lineTo(w, yOf(0)); ctx.stroke();
+    ctx.fillStyle = "#888";
+    ctx.fillText(`+${range} ${p.unit}`, 4, p.y0 + 12);
+    ctx.fillText(`-${range}`, 4, p.y0 + panelH - 4);
+
+    for (let a = 0; a < 3; a++) {
+      ctx.strokeStyle = AXIS_COLORS[a]; ctx.lineWidth = 2;
+      ctx.beginPath();
+      const start = n - data.length;
+      data.forEach((r, i) => {
+        const x = ((start + i) / Math.max(n - 1, 1)) * w;
+        const y = yOf(r[p.off + a] / p.scale);
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+    }
+  }
+
+  if (opts.trigger !== undefined && data.length > 1) {
+    const x = (opts.trigger / (data.length - 1)) * w;
+    ctx.strokeStyle = "#ffd400"; ctx.lineWidth = 2; ctx.setLineDash([6, 4]);
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke();
+    ctx.setLineDash([]);
+  }
+}
+
+function niceRange(v) {
+  const steps = [1, 2, 4, 8, 16, 250, 500, 1000, 2000, 4000];
+  for (const s of steps) if (v <= s) return s;
+  return Math.ceil(v);
+}
+
+window.addEventListener("resize", () => { app.liveDirty = true; renderLabelPanel(); });
+
+// ======================================================================
+// Dataset tab
+// ======================================================================
+
+$("btnExport").href = `${API_URL}/api/export`;
+
+function renderDatasetStats() {
+  const s = app.state;
+  if (!s) return;
+  $("dsTotal").textContent = s.total;
+  const pct = s.fs_total ? Math.round((s.fs_used / s.fs_total) * 100) : 0;
+  $("dsUsed").textContent = s.fs_total ? `${pct}%` : "-";
+  const perSample = s.total ? s.file_bytes / s.total : 8500;
+  const left = s.fs_total ? Math.max(0, Math.floor((s.fs_total - s.fs_used - 16384) / perSample)) : 0;
+  $("dsLeft").textContent = s.fs_total ? left : "-";
+  const bar = $("dsBar");
+  bar.style.width = pct + "%";
+  bar.className = pct >= 90 ? "full" : "";
+  $("btnCompact").disabled = !s.dead;
+  let hint = s.fs_total ? `${fmtBytes(s.fs_used)} of ${fmtBytes(s.fs_total)} used.` : "Storage not mounted!";
+  if (s.dead) hint += ` ${s.dead} deleted line(s) can be reclaimed with Compact.`;
+  if (left < 10 && s.fs_total) hint += " Almost full: export, then Clear all.";
+  $("dsHint").textContent = hint;
+}
+
+function renderDatasetFilter() {
+  const sel = $("dsFilter");
+  const cur = sel.value || "";
+  const tricks = new Set(app.labels.trick);
+  for (const it of app.samples) tricks.add(it[1]);
+  sel.innerHTML = `<option value="">All tricks</option>` + [...tricks].map(t => `<option value="${esc(t)}">${esc(pretty(t))}</option>`).join("");
+  sel.value = [...tricks].includes(cur) ? cur : "";
+}
+
+function onSamples(m) {
+  app.samplesRev = m.rev;
+  app.samples = m.items;   // [id, trick, quality, rider, t_unix_ms, peak_gyro, peak_acc]
+  renderDatasetFilter();
+  renderSamples();
+}
+
+function fmtTime(ms) {
+  if (!ms || ms < 1e12) return "-";   // no browser clock at session start
+  const d = new Date(ms);
+  const today = new Date().toDateString() === d.toDateString();
+  return today ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
+               : d.toLocaleString([], { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+}
+
+function renderSamples() {
+  const f = $("dsFilter").value;
+  const rows = app.samples.filter(it => !f || it[1] === f).slice().reverse();
+  $("dsTable").querySelector("tbody").innerHTML = rows.length ? rows.map(it => `
+    <tr>
+      <td>${it[0]}</td><td>${esc(pretty(it[1]))}</td><td>${esc(pretty(it[2]))}</td>
+      <td>${esc(it[3])}</td><td>${fmtTime(it[4])}</td>
+      <td><button class="del" data-del="${it[0]}" aria-label="Delete sample ${it[0]}">&times;</button></td>
+    </tr>`).join("") : `<tr><td colspan="6" class="muted">No samples yet</td></tr>`;
+}
+
+$("dsFilter").addEventListener("change", renderSamples);
+
+$("dsTable").addEventListener("click", ev => {
+  const b = ev.target.closest("button[data-del]");
+  if (b && confirm(`Delete sample #${b.dataset.del}?`)) send({ cmd: "delete", id: Number(b.dataset.del) });
+});
+
+$("btnCompact").addEventListener("click", () => send({ cmd: "compact" }));
+$("btnClear").addEventListener("click", () => {
+  const n = app.state ? app.state.total : 0;
+  if (!confirm(`Delete ALL ${n} samples from the device? Export first!`)) return;
+  if (prompt('Type "delete" to confirm') !== "delete") return;
+  send({ cmd: "clear_all" });
+});
+
+// ======================================================================
+// Settings tab: thresholds, calibration, device info
+// ======================================================================
+
+$("btnThresholds").addEventListener("click", () => {
+  const gyro_dps = parseFloat($("thrGyro").value);
+  const acc_g = parseFloat($("thrAcc").value);
+  if (!isFinite(gyro_dps) || !isFinite(acc_g)) { toast("Enter both thresholds", "warn"); return; }
+  send({ cmd: "set_thresholds", gyro_dps, acc_g });
+});
+
+$("btnCalibrate").addEventListener("click", () => {
+  if (send({ cmd: "calibrate" })) setTimeout(() => send({ cmd: "get_info" }), 2500);
+});
+
+$("btnInfo").addEventListener("click", () => send({ cmd: "get_info" }));
+
+function onInfo(i) {
+  const rows = [
+    ["Firmware", `${i.fw} (${i.build})`],
+    ["ESP-IDF", i.idf],
+    ["Chip", i.chip],
+    ["Uptime", `${Math.floor(i.uptime_s / 3600)} h ${Math.floor((i.uptime_s % 3600) / 60)} min`],
+    ["Wi-Fi", i.wifi_connected ? `connected, ${i.sta_ip}` : "not connected"],
+    ["Address", `http://${i.hostname}` + (i.wifi_connected ? ` / http://${i.sta_ip}` : "")],
+    ["Setup AP", `${i.ap_ssid} (${i.ap_ip})`],
+    ["Free RAM", `${fmtBytes(i.heap_internal_free)} (min ${fmtBytes(i.heap_internal_min)}, block ${fmtBytes(i.heap_internal_largest)})`],
+    ["Free PSRAM", `${fmtBytes(i.psram_free)} of ${fmtBytes(i.psram_total)}`],
+    ["Storage", `${fmtBytes(i.fs_total - i.fs_used)} free of ${fmtBytes(i.fs_total)} (dataset ${fmtBytes(i.file_bytes)})`],
+    ["IMU", i.imu.present ? `MPU6050 0x${i.imu.who_am_i.slice(2)}, ${i.imu.pins}` : `not found (${i.imu.pins})`],
+    ["IMU stats", `${i.imu.samples} samples, ${i.imu.captures} captures, ${i.imu.triggers_ignored} ignored triggers, ` +
+                  `${i.imu.fifo_overflows} FIFO overflows, ${i.imu.i2c_errors} I2C errors, ${i.imu.capture_drops} dropped`],
+    ["Calibration", i.calib.valid ? `mount ${i.calib.mount}, acc off ${i.calib.acc_off.join("/")}, gyro off ${i.calib.gyro_off.join("/")} LSB` : "not calibrated"],
+  ];
+  $("deviceInfo").innerHTML = rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("");
+  $("calibInfo").textContent = i.calib.valid ? `Current: mount ${i.calib.mount}` : "Not calibrated yet";
+}
+
+async function restartDevice() {
+  if (!confirm("Restart the device?")) return;
+  try {
+    await fetch(`${API_URL}/api/system/restart`, { method: "POST" });
+    toast("Restarting... reconnect in ~10 s");
+  } catch (e) { toast("Restart request failed", "error"); }
+}
+$("btnRestart").addEventListener("click", restartDevice);
+$("btnRestartNet").addEventListener("click", restartDevice);
+
+// ======================================================================
+// Tabs
+// ======================================================================
+
+function activeTab() {
+  const b = document.querySelector(".tab-btn.active");
+  return b ? b.dataset.tab : "record";
+}
+
+function showTab(tab) {
+  document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.id === tab));
+  document.querySelectorAll(".tab-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
+  LS.set("tab", tab);
+  loadTabData(tab);
+}
+
+document.querySelectorAll(".tab-btn").forEach(btn => btn.addEventListener("click", () => showTab(btn.dataset.tab)));
+
+// Fill a tab's fields from the device whenever the tab is opened
+function loadTabData(tab) {
+  if (tab === "record") { app.liveDirty = true; renderLabelPanel(); }
+  else if (tab === "dataset") { if (ws && ws.readyState === WebSocket.OPEN) send({ cmd: "get_samples" }); }
+  else if (tab === "settings") {
+    loadNetworkConfig();
+    updateStaIpLink();
+    if (ws && ws.readyState === WebSocket.OPEN) send({ cmd: "get_info" });
+  }
+}
+
+// ======================================================================
+// OTA UPDATE (reused from the server component's page)
+// ======================================================================
+
+const fileInput = $("selected_file");
+const btnUpdate = $("btnUpdate");
+const fileInfo = $("file_info");
+const otaStatus = $("ota_update_status");
+const otaProgress = $("ota_progress");
+let seconds = null, otaTimerVar = null;
 
 function updateProgress(event) {
   if (event.lengthComputable) {
     const percent = Math.round((event.loaded / event.total) * 100);
     otaProgress.style.display = "block";
     otaProgress.value = percent;
-
-    otaStatus.textContent = `Wysyłanie pliku... ${percent}%`;
-
-    if (percent === 100) {
-      otaStatus.textContent = "Upload zakończony. Trwa weryfikacja...";
-    }
-
+    otaStatus.textContent = `Uploading... ${percent}%`;
+    if (percent === 100) otaStatus.textContent = "Upload complete. Verifying...";
     getUpdateStatus();
   }
 }
 
-
-// ===== TABS =====
-document.querySelectorAll(".tab-btn").forEach(btn => {
-  btn.addEventListener("click", () => {
-    document.querySelectorAll(".tab").forEach(tab => tab.classList.remove("active"));
-    document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
-    document.getElementById(btn.dataset.tab).classList.add("active");
-    btn.classList.add("active");
-    loadTabData(btn.dataset.tab);
-  });
-});
-
-// Fill a tab's fields from the device whenever the tab is opened
-function loadTabData(tab) {
-  if (tab === "network") loadNetworkConfig();
-  else if (tab === "wakeword") loadWakeWordConfig();
-  else if (tab === "debug") loadVolume();
-}
-
-
-// ===== OTA UPDATE =====
-let seconds=null, otaTimerVar=null;
-
 fileInput.addEventListener("change", () => {
-  if(fileInput.files.length>0){
+  if (fileInput.files.length > 0) {
     const file = fileInput.files[0];
-    fileInfo.innerHTML = `<h4>Plik: ${file.name}<br>Rozmiar: ${file.size} bajtów</h4>`;
+    fileInfo.innerHTML = `File: ${esc(file.name)}<br>Size: ${file.size} bytes`;
   }
 });
 
-btnUpdate.addEventListener("click", ()=>{
-  if(fileInput.files.length===0){ alert("Wybierz plik najpierw"); return; }
+btnUpdate.addEventListener("click", () => {
+  if (fileInput.files.length === 0) { alert("Select a firmware file first"); return; }
   const file = fileInput.files[0];
   const formData = new FormData();
   formData.set("file", file, file.name);
 
-  otaStatus.textContent = `Uploading ${file.name}, Firmware Update in Progress...`;
+  otaStatus.textContent = `Uploading ${file.name}, firmware update in progress...`;
   const xhr = new XMLHttpRequest();
   xhr.upload.addEventListener("progress", updateProgress);
   xhr.open("POST", `${API_URL}/api/OTA/update`);
-  xhr.responseType="blob";
+  xhr.responseType = "blob";
   xhr.send(formData);
 });
 
-
-function getUpdateStatus(){
+function getUpdateStatus() {
   const xhr = new XMLHttpRequest();
   xhr.open("POST", `${API_URL}/api/OTA/status`);
-
   xhr.onload = () => {
     if (xhr.status === 200) {
       const resp = JSON.parse(xhr.responseText);
-
-      if (resp.ota_update_status === 1) {
-        seconds = 10;
-        otaRebootTimer();
-      }
-      else if (resp.ota_update_status === -1) {
-        otaStatus.textContent = "!!! Upload Error !!!";
-      }
+      if (resp.ota_update_status === 1) { seconds = 10; otaRebootTimer(); }
+      else if (resp.ota_update_status === -1) { otaStatus.textContent = "!!! Upload Error !!!"; }
     }
   };
-
   xhr.send("ota_update_status");
 }
 
-
-function otaRebootTimer(){
-  otaProgress.style.display = "none"; 
-  otaStatus.textContent=`OTA Firmware Update Complete. Rebooting in: ${seconds}`;
-  if(--seconds===0){ clearTimeout(otaTimerVar); window.location.reload(); }
-  else{ otaTimerVar=setTimeout(otaRebootTimer,1000); }
+function otaRebootTimer() {
+  otaProgress.style.display = "none";
+  otaStatus.textContent = `OTA firmware update complete. Rebooting in: ${seconds}`;
+  if (--seconds === 0) { clearTimeout(otaTimerVar); window.location.reload(); }
+  else { otaTimerVar = setTimeout(otaRebootTimer, 1000); }
 }
 
-// ===== NETWORK CONFIG =====
+// ======================================================================
+// NETWORK CONFIG (reused from the server component's page)
+// ======================================================================
+
+const btnSaveNetwork = $("btnSaveNetwork");
+const ssidInput = $("ssid");
+const passwordInput = $("password");
+const networkStatus = $("network_status");
+
 const staIpContainer = document.createElement("div"); // container for STA IP
 staIpContainer.id = "sta-ip-container";
-staIpContainer.style.marginBottom = "10px"; // optional styling
-const networkSection = document.querySelector(".network-section");
-networkSection.prepend(staIpContainer); // add at the top
-
+document.querySelector(".network-section").prepend(staIpContainer);
 
 async function loadNetworkConfig() {
-  try{
-    const res = await fetch(`${API_URL}/api/config/network`);
-    if(res.ok){
-      const data = await res.json();
-      ssidInput.value=data.ssid||"";
-      passwordInput.value=data.password||"";
-      networkStatus.innerHTML = "";
-    } else networkStatus.innerHTML = statusIcon(false, "Błąd pobrania zapisanej konfiguracji");
-  } catch(e){ networkStatus.innerHTML = statusIcon(false, "Błąd pobrania zapisanej konfiguracji"); console.error(e); }
-}
-
-btnSaveNetwork.addEventListener("click", async ()=>{
-  const ssid = ssidInput.value;
-  const password = passwordInput.value;
-  try{
-    const res = await fetch(`${API_URL}/api/config/network`, {
-      method:"POST",
-      headers:{ "Content-Type":"application/json" },
-      body: JSON.stringify({ssid,password})
-    });
-    if(res.ok) networkStatus.innerHTML = statusIcon(true, "Zapisano");
-    else networkStatus.innerHTML = statusIcon(false, "Błąd zapisu");
-  } catch(e){ networkStatus.innerHTML = statusIcon(false, "Błąd zapisu"); console.error(e); }
-});
-
-
-// ===== WAKE WORD CONFIG =====
-async function loadWakeWordConfig() {
   try {
-    const res = await fetch(`${API_URL}/api/config/wakeword`);
+    const res = await fetch(`${API_URL}/api/config/network`);
     if (res.ok) {
       const data = await res.json();
-      for (const r of engineRadios) { r.checked = (Number(r.value) === data.engine); }
-      wakewordStatus.innerHTML = "";
-    } else wakewordStatus.innerHTML = statusIcon(false, "Błąd pobrania bieżącego silnika");
-  } catch (e) { wakewordStatus.innerHTML = statusIcon(false, "Błąd pobrania bieżącego silnika"); console.error(e); }
-  loadThreshold();
+      ssidInput.value = data.ssid || "";
+      passwordInput.value = data.password || "";
+      networkStatus.innerHTML = "";
+    } else networkStatus.innerHTML = statusIcon(false, "Could not load the saved configuration");
+  } catch (e) { networkStatus.innerHTML = statusIcon(false, "Could not load the saved configuration"); console.error(e); }
 }
 
-async function loadThreshold() {
+btnSaveNetwork.addEventListener("click", async () => {
+  const ssid = ssidInput.value;
+  const password = passwordInput.value;
   try {
-    const res = await fetch(`${API_URL}/api/config/wakeword/threshold`);
-    if (!res.ok) { thresholdStatus.innerHTML = statusIcon(false, "Błąd pobrania progu"); return; }
-    const data = await res.json();
-    thresholdSlider.min = data.min;
-    thresholdSlider.max = data.max;
-    thresholdSlider.value = data.threshold;
-    thresholdValue.textContent = Number(data.threshold).toFixed(2);
-    thresholdStatus.innerHTML = "";
-  } catch (e) { thresholdStatus.innerHTML = statusIcon(false, "Błąd pobrania progu"); console.error(e); }
-}
-
-thresholdSlider.addEventListener("input", () => { thresholdValue.textContent = Number(thresholdSlider.value).toFixed(2); });
-
-// "change" fires on release, so dragging does not flood the device with requests
-thresholdSlider.addEventListener("change", async () => {
-  try {
-    const res = await fetch(`${API_URL}/api/config/wakeword/threshold`, {
+    const res = await fetch(`${API_URL}/api/config/network`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ threshold: Number(thresholdSlider.value) })
+      body: JSON.stringify({ ssid, password })
     });
-    thresholdStatus.innerHTML = res.ok
-      ? statusIcon(true, `Próg ustawiony na ${Number(thresholdSlider.value).toFixed(2)} (zapisany)`)
-      : statusIcon(false, "Błąd ustawiania progu");
-  } catch (e) { thresholdStatus.innerHTML = statusIcon(false, "Błąd połączenia"); console.error(e); }
+    if (res.ok) networkStatus.innerHTML = statusIcon(true, "Saved - restart the device to connect");
+    else networkStatus.innerHTML = statusIcon(false, "Save failed");
+  } catch (e) { networkStatus.innerHTML = statusIcon(false, "Save failed"); console.error(e); }
 });
-
-btnSaveWakeWord.addEventListener("click", async () => {
-  const selected = Array.from(engineRadios).find(r => r.checked);
-  if (!selected) { wakewordStatus.innerHTML = statusIcon(false, "Wybierz silnik"); return; }
-  if (!confirm("Urządzenie zostanie zrestartowane. Kontynuować?")) return;
-
-  try {
-    const res = await fetch(`${API_URL}/api/config/wakeword`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ engine: Number(selected.value) })
-    });
-    if (res.ok) wakewordStatus.innerHTML = statusIcon(true, "Zapisano, restart urządzenia...");
-    else wakewordStatus.innerHTML = statusIcon(false, "Błąd zapisu");
-  } catch (e) { wakewordStatus.innerHTML = statusIcon(false, "Błąd zapisu"); console.error(e); }
-});
-
-
-// ===== DEBUG TAB =====
-
-btnSelftest.addEventListener("click", async () => {
-  selftestResult.textContent = "Testowanie...";
-  try {
-    const res = await fetch(`${API_URL}/api/debug/selftest`, { method: "POST" });
-    if (!res.ok) { selftestResult.innerHTML = statusIcon(false, "Błąd testu"); return; }
-    const data = await res.json();
-    const line = (name, chip) => statusIcon(chip.i2c_ack, `${name} (I2C ACK: ${chip.i2c_ack})`);
-    selftestResult.innerHTML = [
-      line("ES8311 (głośnik)", data.es8311),
-      line("ES7210 (mikrofon)", data.es7210),
-      line("TCA9555 (wzmacniacz)", data.tca9555),
-    ].join("<br>");
-  } catch (e) { selftestResult.innerHTML = statusIcon(false, "Błąd testu"); console.error(e); }
-});
-
-let recordPollTimer = null;
-
-btnRecord.addEventListener("click", async () => {
-  recordStatus.textContent = "Startowanie nagrania...";
-  try {
-    const res = await fetch(`${API_URL}/api/debug/record`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ duration_ms: Number(recordDuration.value) })
-    });
-    if (res.status === 409) { recordStatus.innerHTML = statusIcon(false, "Zajęte - urządzenie już nagrywa lub FSM jest aktywny"); return; }
-    if (!res.ok) { recordStatus.innerHTML = statusIcon(false, "Błąd startu nagrania"); return; }
-
-    recordStatus.textContent = "Nagrywanie...";
-    if (recordPollTimer) clearInterval(recordPollTimer);
-    recordPollTimer = setInterval(async () => {
-      try {
-        const statusRes = await fetch(`${API_URL}/api/debug/record/status`);
-        const statusData = await statusRes.json();
-        if (statusData.state === "idle") {
-          clearInterval(recordPollTimer);
-          recordPollTimer = null;
-          recordStatus.textContent = "Nagranie zakończone, pobieranie...";
-          const wavRes = await fetch(`${API_URL}/api/debug/recording`);
-          if (wavRes.ok) {
-            const blob = await wavRes.blob();
-            recordingPlayer.src = URL.createObjectURL(blob);
-            recordStatus.innerHTML = statusIcon(true, "Nagranie gotowe");
-          }
-        }
-      } catch (e) { console.error(e); }
-    }, 500);
-  } catch (e) { recordStatus.innerHTML = statusIcon(false, "Błąd startu nagrania"); console.error(e); }
-});
-
-btnPlayOnDevice.addEventListener("click", async () => {
-  try {
-    const res = await fetch(`${API_URL}/api/debug/play_recording`, { method: "POST" });
-    recordStatus.innerHTML = res.ok
-      ? `<svg class="icon"><use href="#icon-volume"></use></svg>Odtwarzanie przez głośnik ESP32...`
-      : statusIcon(false, "Brak nagrania do odtworzenia");
-  } catch (e) { recordStatus.innerHTML = statusIcon(false, "Błąd odtwarzania"); console.error(e); }
-});
-
-btnPlayWav.addEventListener("click", () => {
-  if (wavFileInput.files.length === 0) { playWavStatus.innerHTML = statusIcon(false, "Wybierz plik WAV najpierw"); return; }
-  const file = wavFileInput.files[0];
-
-  playWavStatus.textContent = "Wysyłanie...";
-  const xhr = new XMLHttpRequest();
-  xhr.open("POST", `${API_URL}/api/debug/play_wav`);
-  xhr.onload = () => {
-    if (xhr.status === 200) {
-      playWavStatus.innerHTML = `<svg class="icon"><use href="#icon-volume"></use></svg>Odtwarzanie przez głośnik ESP32...`;
-    } else {
-      playWavStatus.innerHTML = statusIcon(false, `Błąd: ${xhr.responseText || xhr.status}`);
-    }
-  };
-  xhr.onerror = () => { playWavStatus.innerHTML = statusIcon(false, "Błąd wysyłania"); };
-  xhr.send(file);
-});
-
-async function loadVolume() {
-  try {
-    const res = await fetch(`${API_URL}/api/debug/volume`);
-    if (!res.ok) return;
-    const data = await res.json();
-    volumeSlider.value = data.volume;
-    volumeValue.textContent = data.volume;
-  } catch (e) { console.error(e); }
-}
-
-volumeSlider.addEventListener("input", () => { volumeValue.textContent = volumeSlider.value; });
-
-// "change" fires on release, so dragging does not flood the device with requests
-volumeSlider.addEventListener("change", async () => {
-  try {
-    const res = await fetch(`${API_URL}/api/debug/volume`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ volume: Number(volumeSlider.value) })
-    });
-    volumeStatus.innerHTML = res.ok
-      ? statusIcon(true, `Głośność ustawiona na ${volumeSlider.value}% (zapisana)`)
-      : statusIcon(false, "Błąd ustawiania głośności");
-  } catch (e) { volumeStatus.innerHTML = statusIcon(false, "Błąd połączenia"); console.error(e); }
-});
-
-let promptPollTimer = null;
-
-btnSendPrompt.addEventListener("click", async () => {
-  promptStatus.textContent = "Wysyłanie do backendu...";
-  try {
-    const res = await fetch(`${API_URL}/api/debug/send_prompt`, { method: "POST" });
-    if (!res.ok) { promptStatus.innerHTML = statusIcon(false, "Brak nagrania do wysłania, nagraj najpierw"); return; }
-
-    if (promptPollTimer) clearInterval(promptPollTimer);
-    promptPollTimer = setInterval(async () => {
-      try {
-        const statusRes = await fetch(`${API_URL}/api/debug/send_prompt/status`);
-        const statusData = await statusRes.json();
-        if (statusData.state === "done") {
-          clearInterval(promptPollTimer);
-          promptPollTimer = null;
-          const wavRes = await fetch(`${API_URL}/api/debug/prompt_response`);
-          if (wavRes.ok) {
-            const blob = await wavRes.blob();
-            promptResponsePlayer.src = URL.createObjectURL(blob);
-            promptStatus.innerHTML = statusIcon(true, "Odpowiedź backendu gotowa");
-          }
-        } else if (statusData.state === "error") {
-          clearInterval(promptPollTimer);
-          promptPollTimer = null;
-          promptStatus.innerHTML = statusIcon(false, "Błąd odpowiedzi backendu");
-        }
-      } catch (e) { console.error(e); }
-    }, 500);
-  } catch (e) { promptStatus.innerHTML = statusIcon(false, "Błąd wysyłania"); console.error(e); }
-});
-
 
 async function updateStaIpLink() {
-  // Only show the STA IP link while we're browsing via the Orio SoftAP.
+  // Only show the STA IP link while we're browsing via the SoftAP.
   if (API_URL === "http://192.168.111.1") {
     try {
       const res = await fetch(`${API_URL}/api/config/ip_addr`);
       if (res.ok) {
         const data = await res.json();
         if (data.ip && data.ip !== "0.0.0.0") {
-          staIpContainer.innerHTML = `
-            <label>Adres IP urządzenia w sieci domowej: </label>
-            <a href="http://${data.ip}" target="_blank">${data.ip}</a>
-          `;
+          staIpContainer.innerHTML = `Device address on the hotspot: <a href="http://${esc(data.ip)}" target="_blank">${esc(data.ip)}</a>`;
           return;
         }
       }
-      staIpContainer.textContent = "Urządzenie nie jest jeszcze połączone z siecią domową";
+      staIpContainer.textContent = "Not connected to the hotspot yet";
     } catch (e) {
       staIpContainer.textContent = "";
       console.error(e);
     }
   } else {
-    // Hide if we're not on the SoftAP.
     staIpContainer.innerHTML = "";
   }
 }
 
-// Run on startup
-updateStaIpLink();
+// ======================================================================
+// Start
+// ======================================================================
 
-// ===== OPTIONAL FALLBACK: STA DISCOVERY ON THE ORIO HOME SUBNET =====
-// NOTE (PoC): only useful for a headless device (no display / no serial
-// access) whose STA IP is unknown. If Orio ships with a display showing its
-// current IP, this fallback can be removed entirely.
-async function discoverStaApiUrl() {
-  const subnets = [
-    // Restricted to the Orio SoftAP's own /24 (192.168.111.x) - adjust if the
-    // Orio SoftAP default IP (WIFI_AP_IP in wifi_app.h) is ever changed.
-    { base: "192.168.0.", start: 2, end: 254 }
-  ];
-  const timeout = 600;
-  const batchSize = 50;
-  const retryDelay = 300;
-
-  console.log("Starting Orio STA discovery fallback...");
-
-  async function probeIp(testIp) {
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), timeout);
-
-      const res = await fetch(`http://${testIp}/api/config/ip_addr`, {
-        signal: controller.signal
-      }).catch(() => null);
-
-      clearTimeout(timer);
-
-      if (res && res.ok) {
-        const data = await res.json().catch(() => null);
-        if (data && data.ip && data.ip !== "0.0.0.0") {
-          return testIp;
-        }
-      }
-    } catch (e) {}
-    return null;
-  }
-
-  // run until found
-  while (true) {
-    for (const subnet of subnets) {
-      console.log("Scanning subnet...");
-
-      for (let start = subnet.start; start <= subnet.end; start += batchSize) {
-        const batch = [];
-
-        for (let i = start; i < start + batchSize && i <= subnet.end; i++) {
-          batch.push(probeIp(`${subnet.base}${i}`));
-        }
-
-        const results = await Promise.all(batch);
-        const hit = results.find(ip => ip !== null);
-
-        if (hit) {
-          console.log("FOUND STA device at:", hit);
-          API_URL = `http://${hit}`;
-          return hit;    // END – device found
-        }
-      }
-    }
-
-    console.log("Not found — retrying...");
-    await new Promise(r => setTimeout(r, retryDelay));
-  }
+// Buttons that only make sense with a live connection
+for (const id of ["btnSession", "btnSkip", "btnUndo", "btnUndoPanel", "btnCompact", "btnClear", "btnThresholds", "btnCalibrate", "btnInfo"]) {
+  $(id).setAttribute("data-needs-ws", "");
 }
-
-
-// Only needed when the device address is unknown (page opened from a local
-// file); when served by the device, API_URL already points at it, and a
-// background rescan would race with / redirect the tab loads below.
-if (!SERVED_BY_DEVICE) discoverStaApiUrl();
-
-
-// ===== INITIAL LOAD =====
-// The active tab's click handler never fires on page load, so fill it here
-loadTabData(document.querySelector(".tab-btn.active").dataset.tab);
+setConnected(false);
+showTab(LS.get("tab", "record"));
+connect();

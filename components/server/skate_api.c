@@ -245,10 +245,6 @@ static void build_state(sb_t *sb)
 	sb_printf(sb, "{\"t\":\"state\",\"state\":\"%s\",\"session\":%s,\"rider\":",
 			  recorder_state_str(st.state), st.session_active ? "true" : "false");
 	sb_json_str(sb, st.rider);
-	sb_printf(sb, ",\"stance\":");
-	sb_json_str(sb, st.stance);
-	sb_printf(sb, ",\"obstacle\":");
-	sb_json_str(sb, st.obstacle);
 	sb_printf(sb, ",\"trick\":");
 	sb_json_str(sb, st.trick);
 
@@ -347,11 +343,7 @@ static void build_samples(sb_t *sb)
 		sb_json_str(sb, it->quality);
 		sb_printf(sb, ",");
 		sb_json_str(sb, it->rider);
-		sb_printf(sb, ",%" PRId64 ",", it->t_unix_ms);
-		sb_json_str(sb, it->stance);
-		sb_printf(sb, ",");
-		sb_json_str(sb, it->obstacle);
-		sb_printf(sb, ",%.0f,%.2f]", it->peak_gyro_dps, it->peak_acc_g);
+		sb_printf(sb, ",%" PRId64 ",%.0f,%.2f]", it->t_unix_ms, it->peak_gyro_dps, it->peak_acc_g);
 	}
 	sb_printf(sb, "]}");
 	free(items);
@@ -499,10 +491,9 @@ static const char *parse_recorder_cmd(const char *name, const cJSON *msg, record
 		const cJSON *rider = cJSON_GetObjectItemCaseSensitive(msg, "rider");
 		copy_utf8(cmd->session.rider, sizeof(cmd->session.rider),
 				  (cJSON_IsString(rider) && rider->valuestring != NULL) ? rider->valuestring : "");
-		if (!get_name(msg, "stance", cmd->session.stance) || !get_name(msg, "obstacle", cmd->session.obstacle) ||
-			!get_name(msg, "trick", cmd->session.trick))
+		if (!get_name(msg, "trick", cmd->session.trick))
 		{
-			return "session_start needs stance, obstacle and trick";
+			return "session_start needs a trick";
 		}
 		const cJSON *ms = cJSON_GetObjectItemCaseSensitive(msg, "unix_ms");
 		cmd->session.browser_unix_ms = cJSON_IsNumber(ms) ? (int64_t)ms->valuedouble : 0;

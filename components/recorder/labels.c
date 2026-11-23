@@ -27,13 +27,11 @@ typedef struct {
 	label_name_t names[LABELS_MAX_PER_CAT];
 } label_list_t;
 
-static const char *const CAT_NAMES[LABEL_CAT_COUNT] = { "trick", "quality", "stance", "obstacle" };
-static const char *const NVS_KEYS[LABEL_CAT_COUNT] = { "lbl_trick", "lbl_quality", "lbl_stance", "lbl_obstacle" };
+static const char *const CAT_NAMES[LABEL_CAT_COUNT] = { "trick", "quality" };
+static const char *const NVS_KEYS[LABEL_CAT_COUNT] = { "lbl_trick", "lbl_quality" };
 static const char *const SEEDS[LABEL_CAT_COUNT] = {
 	CONFIG_RECORDER_DEFAULT_TRICKS,
 	CONFIG_RECORDER_DEFAULT_QUALITIES,
-	CONFIG_RECORDER_DEFAULT_STANCES,
-	CONFIG_RECORDER_DEFAULT_OBSTACLES,
 };
 
 static SemaphoreHandle_t s_mutex;

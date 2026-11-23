@@ -4,8 +4,8 @@
  * Dataset owner and label state machine. See recorder.h.
  *
  * dataset.jsonl record line (one per labelled sample, keys in this order):
- *   {"id":12,"trick":"kickflip","quality":"clean","stance":"regular",
- *    "rider":"Ann","obstacle":"flat","t_unix_ms":1732380000000,
+ *   {"id":12,"trick":"kickflip","quality":"clean","rider":"Ann",
+ *    "t_unix_ms":1732380000000,
  *    "trigger_index":200,"uptime_ms":123456,"peak_gyro_dps":812.3,
  *    "peak_acc_g":5.12,"trigger":"gyro","n":500,
  *    "data_b64":"<base64 of n x 6 int16 little-endian: ax ay az gx gy gz>"}
@@ -64,8 +64,6 @@ typedef struct {
 	char rider[REC_RIDER_MAX];
 	label_name_t trick;
 	label_name_t quality;
-	label_name_t stance;
-	label_name_t obstacle;
 } rec_entry_t;
 
 // ---- Shared state, guarded by s_mutex -------------------------------------
@@ -260,8 +258,6 @@ static bool parse_record_line(const char *line, size_t len, rec_entry_t *e)
 		e->peak_acc_g = (float)json_num(obj, "peak_acc_g", 0);
 		copy_name(e->trick, trick);
 		copy_name(e->quality, quality);
-		copy_name(e->stance, json_str(obj, "stance"));
-		copy_name(e->obstacle, json_str(obj, "obstacle"));
 		const char *rider = json_str(obj, "rider");
 		strlcpy(e->rider, rider != NULL ? rider : "", sizeof(e->rider));
 		ok = true;
@@ -289,9 +285,7 @@ static size_t build_record_line(const rec_entry_t *e, const capture_t *cap)
 	cJSON_AddNumberToObject(obj, "id", e->id);
 	cJSON_AddStringToObject(obj, "trick", e->trick);
 	cJSON_AddStringToObject(obj, "quality", e->quality);
-	cJSON_AddStringToObject(obj, "stance", e->stance);
 	cJSON_AddStringToObject(obj, "rider", e->rider);
-	cJSON_AddStringToObject(obj, "obstacle", e->obstacle);
 	cJSON_AddNumberToObject(obj, "t_unix_ms", (double)e->t_unix_ms);
 	cJSON_AddNumberToObject(obj, "trigger_index", cap->trigger_index);
 	cJSON_AddNumberToObject(obj, "uptime_ms", (double)(cap->trigger_uptime_us / 1000));
@@ -527,11 +521,9 @@ static void on_capture(capture_t *cap)
 
 static void cmd_session_start(const recorder_cmd_t *cmd)
 {
-	if (!labels_contains(LABEL_CAT_TRICK, cmd->session.trick) ||
-		!labels_contains(LABEL_CAT_STANCE, cmd->session.stance) ||
-		!labels_contains(LABEL_CAT_OBSTACLE, cmd->session.obstacle))
+	if (!labels_contains(LABEL_CAT_TRICK, cmd->session.trick))
 	{
-		notice(REC_NOTICE_ERROR, "Session not started: unknown trick/stance/obstacle");
+		notice(REC_NOTICE_ERROR, "Session not started: unknown trick '%s'", cmd->session.trick);
 		return;
 	}
 	const int64_t uptime_ms = esp_timer_get_time() / 1000;
@@ -542,8 +534,6 @@ static void cmd_session_start(const recorder_cmd_t *cmd)
 	const rec_state_t state = s_st.state;
 	s_st.session_active = true;
 	strlcpy(s_st.rider, cmd->session.rider, sizeof(s_st.rider));
-	copy_name(s_st.stance, cmd->session.stance);
-	copy_name(s_st.obstacle, cmd->session.obstacle);
 	copy_name(s_st.trick, cmd->session.trick);
 	unlock();
 
@@ -551,9 +541,8 @@ static void cmd_session_start(const recorder_cmd_t *cmd)
 	{
 		set_state(REC_STATE_ARMED);
 	}
-	notice(REC_NOTICE_INFO, "%s: %s, %s, %s, %s", was_active ? "Session updated" : "Session started",
-			cmd->session.rider[0] ? cmd->session.rider : "(no name)", cmd->session.stance, cmd->session.obstacle,
-			cmd->session.trick);
+	notice(REC_NOTICE_INFO, "%s: %s, %s", was_active ? "Session updated" : "Session started",
+			cmd->session.rider[0] ? cmd->session.rider : "(no name)", cmd->session.trick);
 }
 
 static void cmd_session_stop(void)
@@ -599,8 +588,6 @@ static void cmd_label(const char *quality)
 	e.id = s_st.next_id;
 	strlcpy(e.rider, s_st.rider, sizeof(e.rider));
 	copy_name(e.trick, s_st.trick);
-	copy_name(e.stance, s_st.stance);
-	copy_name(e.obstacle, s_st.obstacle);
 	const size_t file_bytes = s_st.file_bytes;
 	const bool storage_ok = s_st.storage_ok;
 	const bool room = ensure_capacity_locked();
@@ -822,18 +809,19 @@ static void cmd_clear_all(void)
 	notice(REC_NOTICE_WARN, "Dataset cleared (%u samples removed, ids continue)", (unsigned)removed);
 }
 
-/** After a label was removed, move session fields off it. */
+/** After a trick was removed (or the list reset), move the session off it. */
 static void fix_session_label(label_cat_t cat, const char *removed)
 {
+	if (cat != LABEL_CAT_TRICK)
+	{
+		return;
+	}
 	label_name_t first;
 	labels_first(cat, first);
 	lock();
-	char *field = (cat == LABEL_CAT_TRICK) ? s_st.trick
-				: (cat == LABEL_CAT_STANCE) ? s_st.stance
-				: (cat == LABEL_CAT_OBSTACLE) ? s_st.obstacle : NULL;
-	if (field != NULL && (removed == NULL || strcmp(field, removed) == 0 || !labels_name_valid(field)))
+	if (removed == NULL ? !labels_contains(cat, s_st.trick) : strcmp(s_st.trick, removed) == 0)
 	{
-		copy_name(field, first);
+		copy_name(s_st.trick, first);
 	}
 	unlock();
 }
@@ -999,10 +987,6 @@ esp_err_t recorder_init(QueueHandle_t capture_q)
 	label_name_t first;
 	labels_first(LABEL_CAT_TRICK, first);
 	copy_name(s_st.trick, first);
-	labels_first(LABEL_CAT_STANCE, first);
-	copy_name(s_st.stance, first);
-	labels_first(LABEL_CAT_OBSTACLE, first);
-	copy_name(s_st.obstacle, first);
 	s_st.state = REC_STATE_IDLE;
 	imu_set_capture_enabled(false);
 
@@ -1118,8 +1102,6 @@ esp_err_t recorder_list_samples(recorder_sample_info_t **out, size_t *count)
 				memcpy(o->rider, e->rider, sizeof(o->rider));
 				memcpy(o->trick, e->trick, sizeof(o->trick));
 				memcpy(o->quality, e->quality, sizeof(o->quality));
-				memcpy(o->stance, e->stance, sizeof(o->stance));
-				memcpy(o->obstacle, e->obstacle, sizeof(o->obstacle));
 			}
 		}
 	}

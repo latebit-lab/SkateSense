@@ -82,8 +82,6 @@ typedef struct {
 	union {
 		struct {
 			char rider[REC_RIDER_MAX];
-			label_name_t stance;
-			label_name_t obstacle;
 			label_name_t trick;
 			int64_t browser_unix_ms;	// browser clock at session start (0 = unknown)
 		} session;						// SESSION_START
@@ -121,8 +119,6 @@ typedef struct {
 	// Session
 	bool session_active;
 	char rider[REC_RIDER_MAX];
-	label_name_t stance;
-	label_name_t obstacle;
 	label_name_t trick;
 
 	// Pending capture
@@ -158,8 +154,6 @@ typedef struct {
 	char rider[REC_RIDER_MAX];
 	label_name_t trick;
 	label_name_t quality;
-	label_name_t stance;
-	label_name_t obstacle;
 } recorder_sample_info_t;
 
 /** Per (trick, quality) sample count. */

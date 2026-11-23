@@ -25,19 +25,12 @@ menu "SkateSense recorder"
         help
             The Edge Impulse classes. Keep a "no_trick" class for hard
             pushes, board kicks, step-offs etc., so the model learns not to
-            call every sudden movement a trick. Names: [a-z0-9_], max 23
-            chars.
+            call every sudden movement a trick. Stance variants are part
+            of the trick name (e.g. fakie_kickflip). Names: [a-z0-9_], max
+            23 chars.
 
     config RECORDER_DEFAULT_QUALITIES
         string "Initial landing qualities (comma-separated)"
         default "clean,sketchy,fail,bail"
-
-    config RECORDER_DEFAULT_STANCES
-        string "Initial stances (comma-separated)"
-        default "regular,fakie,switch,nollie"
-
-    config RECORDER_DEFAULT_OBSTACLES
-        string "Initial obstacles (comma-separated)"
-        default "flat,curb,stairs,ramp"
 
 endmenu

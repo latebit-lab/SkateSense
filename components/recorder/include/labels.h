@@ -1,12 +1,15 @@
 /*
  * labels.h
  *
- * Label catalog: the vocabularies offered by the web app (trick dropdown,
- * quality buttons, stance and obstacle selects). Nothing is hardcoded in
+ * Label catalog: the vocabularies offered by the web app (trick dropdown
+ * and quality buttons). Nothing is hardcoded in
  * C: each category is a runtime list, edited from the web app
  * (Settings -> Labels) and persisted in NVS. The Kconfig strings
  * RECORDER_DEFAULT_* only seed a category the first time (or on "reset
  * to defaults").
+ *
+ * Variants are part of the trick name (e.g. "fakie_kickflip",
+ * "nollie_ollie"); there is deliberately no separate stance/obstacle field.
  *
  * Samples store label *names*, never catalog positions, so removing or
  * re-ordering a label never changes existing data; a name that is no
@@ -38,8 +41,6 @@ extern "C" {
 typedef enum {
 	LABEL_CAT_TRICK = 0,	// Edge Impulse class
 	LABEL_CAT_QUALITY,		// landing quality, metadata
-	LABEL_CAT_STANCE,
-	LABEL_CAT_OBSTACLE,
 	LABEL_CAT_COUNT
 } label_cat_t;
 
@@ -48,7 +49,7 @@ typedef char label_name_t[LABEL_NAME_MAX];
 /** Loads every category from NVS, seeding missing ones from Kconfig. */
 esp_err_t labels_init(void);
 
-/** "trick", "quality", "stance", "obstacle". */
+/** "trick", "quality". */
 const char *labels_cat_str(label_cat_t cat);
 
 /** Category for a name as returned by labels_cat_str(), or -1. */

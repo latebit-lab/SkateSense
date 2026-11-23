@@ -9,7 +9,7 @@
  *
  * WebSocket protocol - browser -> device: {"cmd": "...", ...}
  *   hello | get_state | get_samples | get_info | get_capture
- *   session_start {rider, stance, obstacle, trick, unix_ms} | session_stop
+ *   session_start {rider, trick, unix_ms} | session_stop
  *   select_trick {trick} | label {quality} | skip | undo | delete {id}
  *   set_thresholds {gyro_dps, acc_g} | calibrate | compact | clear_all
  *   label_add {cat, name} | label_remove {cat, name} | label_move {cat, name, dir} | label_reset {cat}
