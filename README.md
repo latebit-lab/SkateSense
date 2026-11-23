@@ -80,7 +80,7 @@ remounting. Power the ESP32 from a small USB power bank.
 ## Build and flash
 
 ```bash
-. ~/.espressif/tools/activate_idf_v6.1.sh      # same IDF install Eclipse uses for this project
+. ~/esp/esp-idf/export.sh                      # same IDF v6.1 install + Python env Eclipse uses for build/
 cd ~/eclipse-workspace/skate-sense
 idf.py build
 idf.py -p /dev/ttyUSB0 flash monitor            # WROVER dev boards: CP210x/CH340 → /dev/ttyUSB*
