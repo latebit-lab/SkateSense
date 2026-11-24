@@ -122,7 +122,7 @@ The dataset never goes to NVS. If you need more samples per session, drop OTA
 2. Open **http://skatesense.local**. If your phone does not resolve `.local`, use the IP from
    the hotspot's connected-devices list. The SoftAP `SkateSense-Setup` / 192.168.111.1
    also keeps working as a fallback.
-3. *Settings* → **Calibrate** with the board flat on the ground, wheels down, not moving.
+3. *Record* → *IMU calibration* → **Calibrate** with the board flat on the ground, wheels down, not moving.
 4. *Record*: enter the rider name, set **Regular / Goofy** with the switch below it (remembered per rider), pick the obstacle and the trick, **Start session**. The banner turns green: **ARMED**.
 5. Do the trick. When the trigger fires, the board keeps recording for 1.5 s, then the banner turns
    yellow (**CAPTURED**), the phone vibrates, and the label panel shows a preview of the window
@@ -139,10 +139,12 @@ The dataset never goes to NVS. If you need more samples per session, drop OTA
 ### Phone and PC layouts
 
 The same page has two layouts, chosen by the browser window width. Phones
-get one column with big touch buttons. On a PC or tablet (window >= 1000 px
-wide) the tabs move into the top bar, Record shows the label panel next to a
-larger live chart, Dataset shows the table with peak gyro/acc columns, and
-Settings uses two columns. With a keyboard, on the Record tab:
+get one column with big touch buttons (trigger thresholds and IMU calibration
+at the end of Record). On a PC or tablet (window >= 1000 px wide) the tabs move
+into the top bar, Record shows the label panel, session and tuning cards next
+to the 3D view and a larger live chart, Dataset puts the storage summary and
+the three label lists above a full-width sample table (with peak gyro/acc
+columns), and Settings shows the device info next to Wi-Fi and firmware update. With a keyboard, on the Record tab:
 **1-4** = quality buttons (in list order), **S** = skip, **U** = undo last.
 
 ### 3D board view
@@ -154,7 +156,7 @@ trigger). It is drawn by the browser on a plain canvas; the ESP32 only serves
 `board3d.js` (~15 KB of flash). There is no compass, so the heading drifts:
 **Reset** (or double click) turns the nose back to the right; drag to orbit.
 For correct motion, calibrate first (up axis) and pick the sensor axis that
-points to the nose in *Settings → IMU calibration*. **Hide** stops drawing.
+points to the nose in *Record → IMU calibration*. **Hide** stops drawing.
 
 ### Labels
 
@@ -178,7 +180,7 @@ Defaults: |gyro| > **500 dps** or | |acc| - 1 g | > **4.0 g**, held for at
 least **20 ms** (4 consecutive samples), 1.5 s refractory. The minimum duration
 filters out short vibration spikes from riding on rough ground, while pops and
 flips stay above the threshold much longer. The capture window is aligned to
-the start of the motion. Adjust all three in *Settings* (saved in NVS): if
+the start of the motion. Adjust all three in *Record → Trigger thresholds* (saved in NVS): if
 riding or handling the board starts captures, raise them; if small ollies
 are missed, lower the gyro threshold first.
 

@@ -68,6 +68,38 @@
         <select id="obstacleSelect"></select>
         <button id="btnSession" class="btn primary big">Start session</button>
       </div>
+
+      <!-- Rarely changed: under the session on PC, at the end of the page on phones (CSS order) -->
+      <div class="card tune">
+        <h2>Trigger thresholds</h2>
+        <p class="hint">A capture starts when |gyro| exceeds the gyro threshold or the acceleration differs from 1 g by more than the acc threshold, for at least the minimum duration.</p>
+        <div class="thr-grid">
+          <div>
+            <label for="thrGyro">Gyro (dps)</label>
+            <input type="number" id="thrGyro" inputmode="decimal" step="10">
+          </div>
+          <div>
+            <label for="thrAcc">Acc (g)</label>
+            <input type="number" id="thrAcc" inputmode="decimal" step="0.1">
+          </div>
+          <div>
+            <label for="thrHold">Min. duration (ms)</label>
+            <input type="number" id="thrHold" inputmode="numeric" step="5" min="0" max="100">
+          </div>
+        </div>
+        <p class="hint">Filters out short vibration spikes from riding on rough ground. 20&ndash;30&nbsp;ms works for pops and flips; 0 reacts to a single sample.</p>
+        <button id="btnThresholds" class="btn primary">Save thresholds</button>
+      </div>
+
+      <div class="card tune">
+        <div class="row-between">
+          <h2>IMU calibration</h2>
+          <span id="calibInfo" class="muted"></span>
+        </div>
+        <button id="btnCalibrate" class="btn primary">Calibrate</button>
+        <label for="noseAxis">Board nose along sensor axis (3D view)</label>
+        <select id="noseAxis"></select>
+      </div>
       </div><!-- /col -->
 
       <div class="col">
@@ -146,36 +178,10 @@
     </section>
 
     <!-- ===================== SETTINGS ===================== -->
+    <!-- Phone: one column. PC: device info on the left, Wi-Fi and firmware update on the right. -->
     <section id="settings" class="tab settings-grid">
 
-      <div class="card">
-        <h2>Trigger thresholds</h2>
-        <p class="hint">A capture starts when |gyro| exceeds the gyro threshold or the acceleration differs from 1 g by more than the acc threshold, for at least the minimum duration.</p>
-        <div class="grid2">
-          <div>
-            <label for="thrGyro">Gyro (dps)</label>
-            <input type="number" id="thrGyro" inputmode="decimal" step="10">
-          </div>
-          <div>
-            <label for="thrAcc">Acc (g)</label>
-            <input type="number" id="thrAcc" inputmode="decimal" step="0.1">
-          </div>
-        </div>
-        <label for="thrHold">Minimum duration (ms)</label>
-        <input type="number" id="thrHold" inputmode="numeric" step="5" min="0" max="100">
-        <p class="hint">Filters out short vibration spikes from riding on rough ground. 20&ndash;30&nbsp;ms works for pops and flips; 0 reacts to a single sample.</p>
-        <button id="btnThresholds" class="btn primary">Save thresholds</button>
-      </div>
-
-      <div class="card">
-        <h2>IMU calibration</h2>
-        <div id="calibInfo" class="muted"></div>
-        <button id="btnCalibrate" class="btn primary">Calibrate</button>
-        <label for="noseAxis">Board nose along sensor axis (3D view)</label>
-        <select id="noseAxis"></select>
-      </div>
-
-      <div class="card">
+      <div class="card device-section">
         <div class="row-between">
           <h2>Device</h2>
           <button id="btnInfo" class="btn small secondary">Refresh</button>
@@ -186,7 +192,7 @@
 
       <!-- NETWORK CONFIG (reused from the server component) -->
       <div class="card network-section">
-        <h2>Wi-Fi </h2>
+        <h2>Wi-Fi</h2>
 
         <div id="network_status"></div>
 

@@ -493,6 +493,7 @@ function onState(s) {
   if (document.activeElement !== $("thrAcc")) $("thrAcc").value = s.thr.acc_g;
   if (document.activeElement !== $("thrHold")) $("thrHold").value = s.thr.hold_ms;
   $("btnCalibrate").disabled = s.calibrating;
+  if (s.imu.mount !== undefined) $("calibInfo").textContent = s.imu.mount ? `mount ${s.imu.mount}` : "not calibrated";
   $("btnCalibrate").textContent = s.calibrating ? "Calibrating... keep still" : "Calibrate";
 
   renderBanner();
@@ -826,7 +827,7 @@ function onInfo(i) {
     ["Calibration", i.calib.valid ? `mount ${i.calib.mount}, acc off ${i.calib.acc_off.join("/")}, gyro off ${i.calib.gyro_off.join("/")} LSB` : "not calibrated"],
   ];
   $("deviceInfo").innerHTML = rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("");
-  $("calibInfo").textContent = i.calib.valid ? `Current: mount ${i.calib.mount}` : "Not calibrated yet";
+  $("calibInfo").textContent = i.calib.valid ? `mount ${i.calib.mount}` : "not calibrated";
 }
 
 async function restartDevice() {

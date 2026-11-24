@@ -113,11 +113,19 @@ main {
 .row-between { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .row-between h2 { margin-bottom: 0; }
 .row-between + * { margin-top: 10px; }
+/* Trigger thresholds: gyro | acc on phones (duration below), all three in a row on PC */
+.thr-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 12px; }
+.thr-grid > :last-child { grid-column: 1 / -1; }
 /* minmax(0, 1fr): columns may shrink below their content instead of overflowing */
 .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 
 /* Layout wrappers: on phones the columns simply stack (DOM order). */
 .cols, .col { display: block; }
+/* Record on phones: one flex column of all cards, so the rarely changed
+ * tuning cards (thresholds, calibration) can go last. */
+.cols-record { display: flex; flex-direction: column; }
+.cols-record > .col { display: contents; }
+.cols-record .tune { order: 1; }
 
 /* Keyboard hints: PC layout only (see the media query at the end) */
 .kbd { display: none; }
@@ -437,6 +445,7 @@ dl.info dd { word-break: break-word; }
   font-size: 0.9rem;
 }
 #sta-ip-container a { color: var(--accent); }
+#sta-ip-container:empty, #network_status:empty { display: none; }
 
 /* --- Progress bar --- */
 #ota_progress {
@@ -494,12 +503,25 @@ dl.info dd { word-break: break-word; }
   main { max-width: 1280px; }
 
   .cols { display: grid; gap: 24px; align-items: start; }
-  .cols-record  { grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); }
+  .cols-record { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); }
+  .cols-record > .col { display: block; }
   .col > .card:last-child, .col > .banner:last-child { margin-bottom: 0; }
 
-  /* Settings: cards flow into two columns, keeping their order */
-  .settings-grid.active { column-count: 2; column-gap: 24px; }
-  .settings-grid .card { break-inside: avoid; }
+  .thr-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .thr-grid > :last-child { grid-column: auto; }
+
+  /* Settings: device info on the left, Wi-Fi above the firmware update on the right */
+  .settings-grid.active {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-areas: "device wifi" "device ota";
+    grid-template-rows: auto 1fr;
+    column-gap: 24px;
+    align-items: start;
+  }
+  .settings-grid .device-section { grid-area: device; }
+  .settings-grid .network-section { grid-area: wifi; }
+  .settings-grid .ota-section { grid-area: ota; }
 
   /* Dataset: summary as one strip (numbers | buttons), the three label
    * lists side by side, the sample list full width at the bottom. */
