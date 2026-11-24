@@ -7,7 +7,7 @@
  * in dataset_store.h). The record's metadata is a JSON object, keys in this
  * order:
  *   {"id":12,"trick":"kickflip","quality":"clean","rider":"Ann",
- *    "obstacle":"flat","t_unix_ms":1732380000000,
+ *    "stance":"regular","obstacle":"flat","t_unix_ms":1732380000000,
  *    "trigger_index":200,"uptime_ms":123456,"peak_gyro_dps":812.3,
  *    "peak_acc_g":5.12,"trigger":"gyro","n":500}
  * followed by the raw samples (n x 6 int16 little-endian, 6000 B for n = 500).
@@ -65,14 +65,17 @@ typedef struct {
 	float peak_gyro_dps;
 	float peak_acc_g;
 	char rider[REC_RIDER_MAX];
+	uint8_t stance;			// rec_stance_t
 	label_name_t trick;
 	label_name_t quality;
 	label_name_t obstacle;
 } rec_entry_t;
 
 // Records written before obstacles existed have no "obstacle" key; all of
-// them were recorded on flat ground.
+// them were recorded on flat ground. Records without "stance" count as
+// regular.
 #define LEGACY_OBSTACLE		"flat"
+#define LEGACY_STANCE		REC_STANCE_REGULAR
 
 // ---- Shared state, guarded by s_mutex -------------------------------------
 static SemaphoreHandle_t s_mutex;
@@ -252,6 +255,10 @@ static bool parse_meta(const char *meta, rec_entry_t *e)
 		copy_name(e->obstacle, labels_name_valid(obstacle) ? obstacle : LEGACY_OBSTACLE);
 		const char *rider = json_str(obj, "rider");
 		strlcpy(e->rider, rider != NULL ? rider : "", sizeof(e->rider));
+		if (!recorder_stance_parse(json_str(obj, "stance"), &e->stance))
+		{
+			e->stance = LEGACY_STANCE;
+		}
 		ok = true;
 	}
 	cJSON_Delete(obj);
@@ -278,6 +285,7 @@ static size_t build_meta(const rec_entry_t *e, const capture_t *cap)
 	cJSON_AddStringToObject(obj, "trick", e->trick);
 	cJSON_AddStringToObject(obj, "quality", e->quality);
 	cJSON_AddStringToObject(obj, "rider", e->rider);
+	cJSON_AddStringToObject(obj, "stance", recorder_stance_str(e->stance));
 	cJSON_AddStringToObject(obj, "obstacle", e->obstacle);
 	cJSON_AddNumberToObject(obj, "t_unix_ms", (double)e->t_unix_ms);
 	cJSON_AddNumberToObject(obj, "trigger_index", cap->trigger_index);
@@ -627,6 +635,7 @@ static void cmd_session_start(const recorder_cmd_t *cmd)
 	const rec_state_t state = s_st.state;
 	s_st.session_active = true;
 	strlcpy(s_st.rider, cmd->session.rider, sizeof(s_st.rider));
+	s_st.stance = cmd->session.stance;
 	copy_name(s_st.trick, cmd->session.trick);
 	copy_name(s_st.obstacle, cmd->session.obstacle);
 	unlock();
@@ -635,8 +644,9 @@ static void cmd_session_start(const recorder_cmd_t *cmd)
 	{
 		set_state(REC_STATE_ARMED);
 	}
-	notice(REC_NOTICE_INFO, "%s: %s, %s on %s", was_active ? "Session updated" : "Session started",
-			cmd->session.rider[0] ? cmd->session.rider : "(no name)", cmd->session.trick, cmd->session.obstacle);
+	notice(REC_NOTICE_INFO, "%s: %s (%s), %s on %s", was_active ? "Session updated" : "Session started",
+			cmd->session.rider[0] ? cmd->session.rider : "(no name)", recorder_stance_str(cmd->session.stance),
+			cmd->session.trick, cmd->session.obstacle);
 }
 
 static void cmd_session_stop(void)
@@ -681,6 +691,7 @@ static void cmd_label(const char *quality)
 	rec_entry_t e = { 0 };
 	e.id = s_st.next_id;
 	strlcpy(e.rider, s_st.rider, sizeof(e.rider));
+	e.stance = s_st.stance;
 	copy_name(e.trick, s_st.trick);
 	copy_name(e.obstacle, s_st.obstacle);
 	const size_t file_bytes = s_st.file_bytes;
@@ -1222,6 +1233,7 @@ esp_err_t recorder_list_samples(recorder_sample_info_t **out, size_t *count)
 				o->peak_gyro_dps = e->peak_gyro_dps;
 				o->peak_acc_g = e->peak_acc_g;
 				memcpy(o->rider, e->rider, sizeof(o->rider));
+				o->stance = e->stance;
 				memcpy(o->trick, e->trick, sizeof(o->trick));
 				memcpy(o->quality, e->quality, sizeof(o->quality));
 				memcpy(o->obstacle, e->obstacle, sizeof(o->obstacle));
@@ -1347,4 +1359,28 @@ const char *recorder_state_str(rec_state_t state)
 		case REC_STATE_PENDING_LABEL:	return "PENDING_LABEL";
 		default:						return "?";
 	}
+}
+
+const char *recorder_stance_str(uint8_t stance)
+{
+	return (stance == REC_STANCE_GOOFY) ? "goofy" : "regular";
+}
+
+bool recorder_stance_parse(const char *s, uint8_t *out)
+{
+	if (s == NULL)
+	{
+		return false;
+	}
+	if (strcmp(s, "regular") == 0)
+	{
+		*out = REC_STANCE_REGULAR;
+		return true;
+	}
+	if (strcmp(s, "goofy") == 0)
+	{
+		*out = REC_STANCE_GOOFY;
+		return true;
+	}
+	return false;
 }

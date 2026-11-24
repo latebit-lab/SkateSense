@@ -52,6 +52,12 @@ extern "C" {
 #define REC_META_MAX		1024				// max metadata JSON per record (bytes, without NUL)
 #define REC_DATA_MAX		(4 * 500 * 12)		// max sample bytes per record (n x 6 int16)
 
+/** The rider's natural stance (front foot), stored with every sample. */
+typedef enum {
+	REC_STANCE_REGULAR = 0,		// left foot forward
+	REC_STANCE_GOOFY,			// right foot forward
+} rec_stance_t;
+
 typedef enum {
 	REC_STATE_IDLE = 0,			// no session
 	REC_STATE_ARMED,			// session active, trick selected, waiting for a trigger
@@ -81,6 +87,7 @@ typedef struct {
 	union {
 		struct {
 			char rider[REC_RIDER_MAX];
+			uint8_t stance;				// rec_stance_t
 			label_name_t trick;
 			label_name_t obstacle;
 			int64_t browser_unix_ms;	// browser clock at session start (0 = unknown)
@@ -123,6 +130,7 @@ typedef struct {
 	// Session
 	bool session_active;
 	char rider[REC_RIDER_MAX];
+	uint8_t stance;					// rec_stance_t
 	label_name_t trick;
 	label_name_t obstacle;
 
@@ -157,6 +165,7 @@ typedef struct {
 	float peak_gyro_dps;
 	float peak_acc_g;
 	char rider[REC_RIDER_MAX];
+	uint8_t stance;					// rec_stance_t
 	label_name_t trick;
 	label_name_t quality;
 	label_name_t obstacle;
@@ -226,6 +235,12 @@ esp_err_t recorder_read_record(const recorder_export_entry_t *entry, char *meta,
 							   uint8_t *data, size_t data_cap, size_t *data_len);
 
 const char *recorder_state_str(rec_state_t state);
+
+/** "regular" / "goofy". */
+const char *recorder_stance_str(uint8_t stance);
+
+/** Parses "regular" / "goofy". @return false for anything else. */
+bool recorder_stance_parse(const char *s, uint8_t *out);
 
 #ifdef __cplusplus
 }

@@ -243,7 +243,7 @@ static void build_state(sb_t *sb)
 	sb_printf(sb, "{\"t\":\"state\",\"state\":\"%s\",\"session\":%s,\"rider\":",
 			  recorder_state_str(st.state), st.session_active ? "true" : "false");
 	sb_json_str(sb, st.rider);
-	sb_printf(sb, ",\"obstacle\":");
+	sb_printf(sb, ",\"stance\":\"%s\",\"obstacle\":", recorder_stance_str(st.stance));
 	sb_json_str(sb, st.obstacle);
 	sb_printf(sb, ",\"trick\":");
 	sb_json_str(sb, st.trick);
@@ -345,7 +345,7 @@ static void build_samples(sb_t *sb)
 		sb_json_str(sb, it->rider);
 		sb_printf(sb, ",%" PRId64 ",%.0f,%.2f,", it->t_unix_ms, it->peak_gyro_dps, it->peak_acc_g);
 		sb_json_str(sb, it->obstacle);
-		sb_printf(sb, "]");
+		sb_printf(sb, ",\"%s\"]", recorder_stance_str(it->stance));
 	}
 	sb_printf(sb, "]}");
 	free(items);
@@ -501,6 +501,13 @@ static const char *parse_recorder_cmd(const char *name, const cJSON *msg, record
 		if (!get_name(msg, "obstacle", cmd->session.obstacle))
 		{
 			labels_first(LABEL_CAT_OBSTACLE, cmd->session.obstacle);
+		}
+		// stance is optional too (older pages): regular.
+		const cJSON *stance = cJSON_GetObjectItemCaseSensitive(msg, "stance");
+		if (stance != NULL && !recorder_stance_parse(cJSON_IsString(stance) ? stance->valuestring : NULL,
+													 &cmd->session.stance))
+		{
+			return "stance must be regular or goofy";
 		}
 		const cJSON *ms = cJSON_GetObjectItemCaseSensitive(msg, "unix_ms");
 		cmd->session.browser_unix_ms = cJSON_IsNumber(ms) ? (int64_t)ms->valuedouble : 0;

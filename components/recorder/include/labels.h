@@ -8,8 +8,9 @@
  * RECORDER_DEFAULT_* only seed a category the first time (or on "reset
  * to defaults").
  *
- * Stance variants are part of the trick name (e.g. "fakie_kickflip",
- * "nollie_ollie"); there is deliberately no separate stance field. Obstacles
+ * Riding variants are part of the trick name (e.g. "fakie_kickflip",
+ * "nollie_ollie"). The rider's stance (regular / goofy) is not a label
+ * category but a fixed session field (recorder.h). Obstacles
  * start as just "flat"; riders add their own (pyramid, quarter, ...).
  *
  * Samples store label *names*, never catalog positions, so removing or

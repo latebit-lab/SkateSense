@@ -25,8 +25,9 @@ menu "SkateSense recorder"
         help
             The Edge Impulse classes. Keep a "no_trick" class for hard
             pushes, board kicks, step-offs etc., so the model learns not to
-            call every sudden movement a trick. Stance variants are part
-            of the trick name (e.g. fakie_kickflip). Names: [a-z0-9_], max
+            call every sudden movement a trick. Riding variants are part
+            of the trick name (e.g. fakie_kickflip); regular/goofy is
+            chosen per session. Names: [a-z0-9_], max
             23 chars.
 
     config RECORDER_DEFAULT_QUALITIES
