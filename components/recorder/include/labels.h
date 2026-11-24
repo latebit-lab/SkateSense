@@ -4,7 +4,7 @@
  * Label catalog: the vocabularies offered by the web app (trick dropdown,
  * quality buttons, obstacle select). Nothing is hardcoded in
  * C: each category is a runtime list, edited from the web app
- * (Settings -> Labels) and persisted in NVS. The Kconfig strings
+ * (Dataset -> Labels) and persisted in NVS. The Kconfig strings
  * RECORDER_DEFAULT_* only seed a category the first time (or on "reset
  * to defaults").
  *

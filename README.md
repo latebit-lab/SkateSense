@@ -158,7 +158,7 @@ points to the nose in *Settings → IMU calibration*. **Hide** stops drawing.
 
 ### Labels
 
-*Settings → Labels* edits three lists at runtime (stored in NVS):
+*Dataset → Labels* edits three lists at runtime (stored in NVS):
 
 - **tricks**, the Edge Impulse classes. Riding variants go into the name, e.g. `fakie_kickflip`
   (the rider's stance, regular/goofy, is not a label list but the switch in the Session card);
