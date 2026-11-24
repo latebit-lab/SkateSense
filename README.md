@@ -123,7 +123,7 @@ The dataset never goes to NVS. If you need more samples per session, drop OTA
    the hotspot's connected-devices list. The SoftAP `SkateSense-Setup` / 192.168.111.1
    also keeps working as a fallback.
 3. *Settings* → **Calibrate** with the board flat on the ground, wheels down, not moving.
-4. *Record*: enter the rider name, pick the obstacle and the trick, **Start session**. The banner turns green: **ARMED**.
+4. *Record*: enter the rider name, set **Regular / Goofy** with the switch below it (remembered per rider), pick the obstacle and the trick, **Start session**. The banner turns green: **ARMED**.
 5. Do the trick. When the trigger fires, the board keeps recording for 1.5 s, then the banner turns
    yellow (**CAPTURED**), the phone vibrates, and the label panel shows a preview of the window
    (dashed line = trigger).
@@ -145,11 +145,23 @@ larger live chart, Dataset shows the table with peak gyro/acc columns, and
 Settings uses two columns. With a keyboard, on the Record tab:
 **1-4** = quality buttons (in list order), **S** = skip, **U** = undo last.
 
+### 3D board view
+
+The *3D board* card on the Record tab draws the board from the IMU data: live
+(orientation from gyro + gravity, 25 Hz) and, while a capture waits for a
+label, a looping replay of it (100 Hz, 0.5x / 0.25x / 1x, yellow mark =
+trigger). It is drawn by the browser on a plain canvas; the ESP32 only serves
+`board3d.js` (~15 KB of flash). There is no compass, so the heading drifts:
+**Reset** (or double click) turns the nose back to the right; drag to orbit.
+For correct motion, calibrate first (up axis) and pick the sensor axis that
+points to the nose in *Settings → IMU calibration*. **Hide** stops drawing.
+
 ### Labels
 
 *Settings → Labels* edits three lists at runtime (stored in NVS):
 
-- **tricks**, the Edge Impulse classes. Stance variants go into the name, e.g. `fakie_kickflip`;
+- **tricks**, the Edge Impulse classes. Riding variants go into the name, e.g. `fakie_kickflip`
+  (the rider's stance, regular/goofy, is not a label list but the switch in the Session card);
 - **landing qualities** (quality buttons, keys 1-4);
 - **obstacles**: only `flat` at first; add your own (`pyramid`, `quarter`, `curb`, ...).
   The obstacle is chosen in the Session card and stored with every sample.
@@ -182,7 +194,7 @@ are missed, lower the gyro threshold first.
      "window": {"pre_samples": 200, "post_samples": 300},
      "calibration": {"offsets_applied": true, "valid": true, "mount": "+Z", ...},
      "labels": {"trick": [...], "quality": [...]},
-     "samples": [ { "id": 12, "trick": "kickflip", "quality": "clean", "rider": "Ann", "obstacle": "flat",
+     "samples": [ { "id": 12, "trick": "kickflip", "quality": "clean", "rider": "Ann", "stance": "regular", "obstacle": "flat",
                     "t_unix_ms": 1732380000000, "trigger_index": 200, "uptime_ms": 123456,
                     "peak_gyro_dps": 812.3, "peak_acc_g": 5.12, "trigger": "gyro", "n": 500,
                     "data": [[ax,ay,az,gx,gy,gz], ...500 rows of raw int16...] } ] }
@@ -201,6 +213,10 @@ are missed, lower the gyro threshold first.
    ```
 
    Filter by obstacle with `--obstacles flat` (samples recorded before obstacles existed count as `flat`).
+   Stance (samples without it count as `regular`): by default the label is just the trick and the stance
+   is metadata; `--stance-label` makes `kickflip_goofy` / `kickflip_regular` classes; `--mirror-goofy`
+   mirrors goofy samples into regular ones so both stances train one class (needs a calibrated device and
+   `--nose-axis x|y|z`, the sensor axis along the board); `--stances goofy` exports one stance only.
    This writes `ei_csv/<trick>.<id>.csv` (`timestamp` in ms, `accX..accZ` in m/s², `gyrX..gyrZ` in dps),
    plus `samples.csv` (metadata table) and `info.labels` (uploader manifest with quality/rider as metadata).
 
@@ -236,7 +252,7 @@ python3 tools/mock_device.py --port 8080 --pending    # http://localhost:8080/
 
 ```
 header 20 B   magic "SSK1", type (1 = sample, 2 = tombstone), version, meta_len, id, data_len, CRC32
-meta          {"id":12,"trick":"kickflip","quality":"clean","rider":"Ann","obstacle":"flat","t_unix_ms":...,
+meta          {"id":12,"trick":"kickflip","quality":"clean","rider":"Ann","stance":"regular","obstacle":"flat","t_unix_ms":...,
                "trigger_index":200,"uptime_ms":...,"peak_gyro_dps":812.3,"peak_acc_g":5.12,"trigger":"gyro","n":500}
 data          500 x 6 int16 little-endian (ax ay az gx gy gz) = 6000 B
 ```
@@ -260,7 +276,7 @@ The export turns the records back into the JSON document above.
 ## WebSocket protocol
 
 See [`components/server/skate_api.h`](components/server/skate_api.h). Browser → device:
-`{"cmd":"session_start","rider":"Ann","trick":"ollie","obstacle":"flat","unix_ms":...}`, `label {quality}`, `skip`,
+`{"cmd":"session_start","rider":"Ann","stance":"regular","trick":"ollie","obstacle":"flat","unix_ms":...}`, `label {quality}`, `skip`,
 `undo`, `delete {id}`, `select_trick`, `set_thresholds`, `calibrate`, `label_add/remove/reorder/reset`, …
 Device → browser: `hello`, `state` (every change + 2 s heartbeat), `live`, `capture`, `samples`,
 `info`, `labels`, `error`.
