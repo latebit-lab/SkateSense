@@ -105,30 +105,30 @@
 
     <!-- ===================== DATASET ===================== -->
     <section id="dataset" class="tab">
-     <div class="cols cols-dataset">
-      <div class="col">
-      <div class="card">
-        <div class="stats">
-          <div><b id="dsTotal">0</b><span>samples</span></div>
-          <div><b id="dsUsed">-</b><span>storage used</span></div>
-          <div><b id="dsLeft">-</b><span>&asymp; samples left</span></div>
+      <!-- Phone: one column. PC: storage summary and labels on top, the sample list full width below. -->
+      <div class="card ds-summary">
+        <div>
+          <div class="stats">
+            <div><b id="dsTotal">0</b><span>samples</span></div>
+            <div><b id="dsUsed">-</b><span>storage used</span></div>
+            <div><b id="dsLeft">-</b><span>&asymp; samples left</span></div>
+          </div>
+          <div class="bar"><div id="dsBar"></div></div>
+          <p id="dsHint" class="hint"></p>
         </div>
-        <div class="bar"><div id="dsBar"></div></div>
-        <a id="btnExport" class="btn primary big" href="/api/export" download="skatesense-dataset.json">Export dataset (JSON)</a>
-        <div class="grid2">
-          <button id="btnCompact" class="btn secondary">Compact storage</button>
-          <button id="btnClear" class="btn danger">Clear all&hellip;</button>
+        <div>
+          <a id="btnExport" class="btn primary big" href="/api/export" download="skatesense-dataset.json">Export dataset (JSON)</a>
+          <div class="grid2">
+            <button id="btnCompact" class="btn secondary">Compact storage</button>
+            <button id="btnClear" class="btn danger">Clear all&hellip;</button>
+          </div>
         </div>
-        <p id="dsHint" class="hint"></p>
       </div>
 
       <div class="card">
         <h2>Labels</h2>
         <div id="labelsEditor"></div>
       </div>
-      </div><!-- /col -->
-
-      <div class="col">
 
       <div class="card">
         <div class="row-between">
@@ -143,8 +143,6 @@
           </table>
         </div>
       </div>
-      </div><!-- /col -->
-     </div><!-- /cols -->
     </section>
 
     <!-- ===================== SETTINGS ===================== -->

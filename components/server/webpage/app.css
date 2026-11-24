@@ -495,12 +495,19 @@ dl.info dd { word-break: break-word; }
 
   .cols { display: grid; gap: 24px; align-items: start; }
   .cols-record  { grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); }
-  .cols-dataset { grid-template-columns: 430px minmax(0, 1fr); }
   .col > .card:last-child, .col > .banner:last-child { margin-bottom: 0; }
 
   /* Settings: cards flow into two columns, keeping their order */
   .settings-grid.active { column-count: 2; column-gap: 24px; }
   .settings-grid .card { break-inside: avoid; }
+
+  /* Dataset: summary as one strip (numbers | buttons), the three label
+   * lists side by side, the sample list full width at the bottom. */
+  .ds-summary { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 32px; align-items: center; }
+  .ds-summary .hint { margin-bottom: 0; }
+  .ds-summary .btn.big { margin-top: 0; }
+  #labelsEditor { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 28px; align-items: start; }
+  #labelsEditor .label-cat { margin-top: 4px; }
 
   canvas.live { height: 340px; }
   canvas.board3d { height: 300px; }
