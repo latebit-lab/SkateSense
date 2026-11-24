@@ -56,6 +56,8 @@ extern const uint8_t app_css_start[]				asm("_binary_app_css_start");
 extern const uint8_t app_css_end[]					asm("_binary_app_css_end");
 extern const uint8_t app_js_start[]					asm("_binary_app_js_start");
 extern const uint8_t app_js_end[]					asm("_binary_app_js_end");
+extern const uint8_t board3d_js_start[]				asm("_binary_board3d_js_start");
+extern const uint8_t board3d_js_end[]				asm("_binary_board3d_js_end");
 extern const uint8_t favicon_ico_start[]			asm("_binary_favicon_ico_start");
 extern const uint8_t favicon_ico_end[]				asm("_binary_favicon_ico_end");
 extern const uint8_t icons_svg_start[]				asm("_binary_icons_svg_start");
@@ -226,6 +228,19 @@ static esp_err_t http_server_app_js_handler(httpd_req_t *req)
 }
 
 /**
+ * board3d.js (3D board view module imported by app.js).
+ * @param req HTTP request for which the uri needs to be handled.
+ * @return ESP_OK
+ */
+static esp_err_t http_server_board3d_js_handler(httpd_req_t *req)
+{
+	httpd_resp_set_type(req, "application/javascript");
+	httpd_resp_send(req, (const char *)board3d_js_start, board3d_js_end - board3d_js_start);
+
+	return ESP_OK;
+}
+
+/**
  * Sends the .ico (icon) file when accessing the web page.
  * @param req HTTP request for which the uri needs to be handled.
  * @return ESP_OK
@@ -373,7 +388,7 @@ static httpd_handle_t http_server_configure(void)
 	config.stack_size = HTTP_SERVER_TASK_STACK_SIZE;
 
 	// Increase uri handlers
-	config.max_uri_handlers = 10 + SKATE_API_URI_HANDLERS + 2; /* 10 registered below + skate API + 2 headroom */
+	config.max_uri_handlers = 11 + SKATE_API_URI_HANDLERS + 2; /* 11 registered below + skate API + 2 headroom */
 
 	// Increase the timeout limits
 	config.recv_wait_timeout = 10;
@@ -433,6 +448,15 @@ static httpd_handle_t http_server_configure(void)
 				.user_ctx = NULL
 		};
 		httpd_register_uri_handler(http_server_handle, &app_js);
+
+		// register board3d.js handler
+		httpd_uri_t board3d_js = {
+				.uri = "/board3d.js",
+				.method = HTTP_GET,
+				.handler = http_server_board3d_js_handler,
+				.user_ctx = NULL
+		};
+		httpd_register_uri_handler(http_server_handle, &board3d_js);
 		// register favicon.ico handler
 		httpd_uri_t favicon_ico = {
 				.uri = "/favicon.ico",

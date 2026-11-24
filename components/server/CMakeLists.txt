@@ -5,6 +5,7 @@ idf_component_register(
         "webpage/favicon.ico"
         "webpage/index.html"
         "webpage/app.js"
+        "webpage/board3d.js"
         "webpage/app.css"
         "webpage/icons.svg"
     REQUIRES

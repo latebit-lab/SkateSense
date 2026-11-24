@@ -74,6 +74,18 @@
 
       <div class="card">
         <div class="row-between">
+          <h2>3D board</h2>
+          <div class="btn-row">
+            <button id="b3dSpeed" class="btn small secondary hidden" title="Replay speed">0.5&times;</button>
+            <button id="b3dReset" class="btn small secondary" title="Nose to the right, default camera">Reset</button>
+            <button id="b3dToggle" class="btn small secondary">Hide</button>
+          </div>
+        </div>
+        <canvas id="board3d" class="chart board3d"></canvas>
+      </div>
+
+      <div class="card">
+        <div class="row-between">
           <h2>Live</h2>
           <span class="legend"><i class="lx"></i>X <i class="ly"></i>Y <i class="lz"></i>Z</span>
         </div>
@@ -156,6 +168,8 @@
         <h2>IMU calibration</h2>
         <div id="calibInfo" class="muted"></div>
         <button id="btnCalibrate" class="btn primary">Calibrate</button>
+        <label for="noseAxis">Board nose along sensor axis (3D view)</label>
+        <select id="noseAxis"></select>
       </div>
 
       <div class="card">

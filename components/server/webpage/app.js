@@ -23,6 +23,8 @@ function statusIcon(ok, message) {
   return `<svg class="icon"><use href="#${icon}"></use></svg>${message}`;
 }
 
+import { Board3D, noseChoices } from "./board3d.js";
+
 const $ = id => document.getElementById(id);
 
 function esc(s) {
@@ -179,6 +181,7 @@ function onHello(m) {
     if (tl.hold) { $("thrHold").min = tl.hold[0]; $("thrHold").max = tl.hold[1]; }
   }
   $("riderInput").maxLength = m.rider_max || 31;
+  board3d.setScales(m.acc_lsb_per_g, m.gyro_lsb_per_dps, (m.live_decim || 8) / (m.rate || 200));
   // Tab data requested before the socket was open (page load, reconnect).
   if (activeTab() === "settings") send({ cmd: "get_info" });
   if (activeTab() === "dataset") send({ cmd: "get_samples" });
@@ -481,7 +484,9 @@ function onState(s) {
   } else {
     app.previewSeq = 0;
     app.preview = null;
+    board3d.clearReplay();
   }
+  setMount(s.imu.mount || "");
 
   // Thresholds (do not overwrite while the user is typing)
   if (document.activeElement !== $("thrGyro")) $("thrGyro").value = s.thr.gyro_dps;
@@ -532,6 +537,8 @@ function onCapture(m) {
   const isNew = m.seq !== app.previewSeq;
   app.previewSeq = m.seq;
   app.preview = { d: m.d, trig: m.trigger_index };
+  board3d.setReplay(m.d, (m.decim || 1) / ((app.hello && app.hello.rate) || 200), m.trigger_index, m.seq);
+  render3dButtons();
   renderLabelPanel();
   if (isNew) {
     if (navigator.vibrate) navigator.vibrate([150, 80, 150]);
@@ -568,6 +575,7 @@ function renderCounts() {
 const AXIS_COLORS = ["#ff5c5c", "#4cff7a", "#4cb8ff"];
 
 function onLive(rows) {
+  board3d.pushLive(rows);
   for (const r of rows) app.live.push(r);
   if (app.live.length > LIVE_POINTS) app.live.splice(0, app.live.length - LIVE_POINTS);
   app.liveDirty = true;
@@ -647,6 +655,55 @@ function niceRange(v) {
 }
 
 window.addEventListener("resize", () => { app.liveDirty = true; renderLabelPanel(); });
+
+// ======================================================================
+// 3D board view (board3d.js): live orientation, replay of the pending capture
+// ======================================================================
+
+const board3d = new Board3D($("board3d"));
+const SPEEDS = [0.5, 0.25, 1];
+board3d.speed = Number(LS.get("3d_speed", "0.5")) || 0.5;
+let mount3d = null;
+
+function update3dActive() {
+  board3d.active = LS.get("3d_show", "1") === "1" && activeTab() === "record" && !document.hidden;
+}
+
+function render3dButtons() {
+  const shown = LS.get("3d_show", "1") === "1";
+  $("board3d").classList.toggle("hidden", !shown);
+  $("b3dReset").classList.toggle("hidden", !shown);
+  $("b3dSpeed").classList.toggle("hidden", !shown || !board3d.replay);
+  $("b3dSpeed").innerHTML = `${board3d.speed}&times;`;
+  $("b3dToggle").textContent = shown ? "Hide" : "Show 3D";
+  update3dActive();
+}
+
+/** Calibrated up axis from the device + the nose axis chosen in Settings. */
+function setMount(mount) {
+  if (mount === mount3d) return;
+  mount3d = mount;
+  const choices = noseChoices(mount || "+Z");
+  const saved = LS.get("nose_axis", "+X");
+  $("noseAxis").innerHTML = choices.map(c => `<option value="${c}">${c}</option>`).join("");
+  $("noseAxis").value = choices.includes(saved) ? saved : choices[0];
+  board3d.setAxes(mount, $("noseAxis").value);
+}
+
+$("noseAxis").addEventListener("change", () => {
+  LS.set("nose_axis", $("noseAxis").value);
+  board3d.setAxes(mount3d || "", $("noseAxis").value);
+});
+$("b3dToggle").addEventListener("click", () => { LS.set("3d_show", LS.get("3d_show", "1") === "1" ? "0" : "1"); render3dButtons(); });
+$("b3dReset").addEventListener("click", () => board3d.resetView());
+$("b3dSpeed").addEventListener("click", () => {
+  board3d.speed = SPEEDS[(SPEEDS.indexOf(board3d.speed) + 1) % SPEEDS.length];
+  LS.set("3d_speed", String(board3d.speed));
+  render3dButtons();
+});
+document.addEventListener("visibilitychange", update3dActive);
+setMount("");
+render3dButtons();
 
 // ======================================================================
 // Dataset tab
@@ -795,6 +852,7 @@ function showTab(tab) {
   document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.id === tab));
   document.querySelectorAll(".tab-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
   LS.set("tab", tab);
+  update3dActive();
   loadTabData(tab);
 }
 

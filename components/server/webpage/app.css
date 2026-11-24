@@ -297,6 +297,8 @@ canvas.chart {
   border: 1px solid var(--border);
 }
 canvas.live { height: 230px; }
+canvas.board3d { height: 220px; touch-action: pan-y; cursor: grab; }
+.btn-row { display: flex; gap: 6px; }
 canvas.preview { height: 170px; margin: 10px 0; }
 .legend { font-size: 0.85rem; color: var(--muted); }
 .legend i { display: inline-block; width: 12px; height: 4px; margin: 0 3px 3px 8px; }
@@ -501,6 +503,7 @@ dl.info dd { word-break: break-word; }
   .settings-grid .card { break-inside: avoid; }
 
   canvas.live { height: 340px; }
+  canvas.board3d { height: 300px; }
   canvas.preview { height: 220px; }
 
   .wide { display: table-cell; }

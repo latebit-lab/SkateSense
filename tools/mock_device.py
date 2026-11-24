@@ -55,17 +55,26 @@ def notice(msg, level="info"):
     state["notice"] = {"seq": state["notice"]["seq"] + 1, "level": level, "msg": msg}
 
 
-def synth(t, trick=False):
-    """One sample: gravity on Z + noise; a 'trick' is a flip around X with impacts."""
+def synth(t, trick=False, rock=None):
+    """One sample: gravity on Z + noise; a 'trick' is a kickflip (one full roll
+    around X while airborne) between a pop and a landing impact. rock = wall
+    clock time: the idle board slowly rocks around X (for the 3D view)."""
     ax, ay, az = random.gauss(0, 0.03), random.gauss(0, 0.03), 1 + random.gauss(0, 0.03)
     gx, gy, gz = (random.gauss(0, 3) for _ in range(3))
+    if rock is not None:
+        phi = 0.3 * math.sin(0.6 * rock)
+        gx += math.degrees(0.3 * 0.6 * math.cos(0.6 * rock))
+        ay, az = ay + math.sin(phi), az - 1 + math.cos(phi)
     if trick:
-        if 0 <= t < 0.4:
-            gx += 900 * math.sin(math.pi * t / 0.4)
-            gz += 300 * math.sin(2 * math.pi * t / 0.4)
-            az += 1.5 * math.sin(math.pi * t / 0.4)
-        if 0.55 <= t < 0.62:
-            az += 6 * math.exp(-(t - 0.55) * 40)
+        if -0.06 <= t < 0:
+            az += 4 * math.sin(math.pi * (t + 0.06) / 0.06)          # pop
+            gy += 600 * math.sin(2 * math.pi * (t + 0.06) / 0.06)
+        if 0 <= t < 0.4:                                              # airborne: ~0 g, 360 deg roll
+            ax, ay, az = random.gauss(0, 0.05), random.gauss(0, 0.05), random.gauss(0.1, 0.05)
+            gx += 360 * math.pi / (2 * 0.4) * math.sin(math.pi * t / 0.4)
+            gz += 150 * math.sin(2 * math.pi * t / 0.4)
+        if 0.4 <= t < 0.47:
+            az += 6 * math.exp(-(t - 0.4) * 40)                      # landing
     return [round(ax * ACC_LSB), round(ay * ACC_LSB), round(az * ACC_LSB),
             round(gx * GYR_LSB), round(gy * GYR_LSB), round(gz * GYR_LSB)]
 
@@ -95,14 +104,14 @@ def state_msg():
         age = int((time.time() - state["_since"]) * 1000)
         s["pending"] = dict(state["pending"], age_ms=age, auto_skip_ms=max(0, 60000 - age))
     s["counts"] = counts()
-    s["imu"] = {"ok": True, "samples": int((time.time() - t0) * 200)}
+    s["imu"] = {"ok": True, "samples": int((time.time() - t0) * 200), "mount": "+Z"}
     return {"t": "state", **s}
 
 
 def capture_msg():
     if not capture:
         return None
-    return {"t": "capture", "seq": capture_seq, "decim": 4, "trigger_index": 50, "d": capture[::4]}
+    return {"t": "capture", "seq": capture_seq, "decim": 2, "trigger_index": 100, "d": capture[::2]}
 
 
 HELLO = {"t": "hello", "fw": "mock", "rate": 200, "live_decim": 8, "capture_len": 500, "trigger_index": 200,
@@ -220,7 +229,7 @@ async def ticker():
         await asyncio.sleep(0.2)
         n += 1
         t = time.time()
-        rows = [synth(0) for _ in range(5)]
+        rows = [synth(0, rock=t + k * 0.04) for k in range(5)]
         if state["state"] == "ARMED":
             armed_since = armed_since or t
             phase = (t - armed_since) % 6
