@@ -38,7 +38,7 @@ static const char TAG[] = "skate_api";
 #define LIVE_BATCH_MAX_AGE_US	250000
 #define LIVE_BUF_SAMPLES		16
 #define STATE_HEARTBEAT_US		2000000
-#define PREVIEW_DECIM			4			// 500 -> 125 points
+#define PREVIEW_DECIM			2			// 500 -> 250 points (100 Hz: chart + 3D replay)
 #define PREVIEW_MAX_POINTS		((IMU_CAPTURE_LEN + PREVIEW_DECIM - 1) / PREVIEW_DECIM)
 #define COUNTS_MAX_ROWS			256
 #define POST_TIMEOUT_MS			200
@@ -237,6 +237,8 @@ static void build_state(sb_t *sb)
 	imu_get_thresholds(&thr);
 	imu_stats_t imu;
 	imu_get_stats(&imu);
+	imu_calibration_t cal;
+	imu_get_calibration(&cal);
 
 	static const char *const levels[] = { "info", "warn", "error" };
 
@@ -284,8 +286,10 @@ static void build_state(sb_t *sb)
 	}
 	sb_printf(sb, "]");
 
-	sb_printf(sb, ",\"thr\":{\"gyro_dps\":%.0f,\"acc_g\":%.2f,\"hold_ms\":%u},\"imu\":{\"ok\":%s,\"samples\":%" PRIu32 "}",
-			  thr.gyro_dps, thr.acc_g, thr.hold_ms, imu.present ? "true" : "false", imu.samples);
+	sb_printf(sb, ",\"thr\":{\"gyro_dps\":%.0f,\"acc_g\":%.2f,\"hold_ms\":%u},\"imu\":{\"ok\":%s,\"samples\":%" PRIu32
+				  ",\"mount\":\"%s\"}",
+			  thr.gyro_dps, thr.acc_g, thr.hold_ms, imu.present ? "true" : "false", imu.samples,
+			  cal.valid ? imu_up_axis_str(cal.up_axis) : "");
 
 	sb_printf(sb, ",\"notice\":{\"seq\":%" PRIu32 ",\"level\":\"%s\",\"msg\":", st.notice_seq,
 			  levels[st.notice_level <= REC_NOTICE_ERROR ? st.notice_level : 0]);
@@ -631,7 +635,7 @@ static esp_err_t send_built(httpd_req_t *req, void (*build)(sb_t *), size_t init
 static esp_err_t send_capture(httpd_req_t *req)
 {
 	sb_t sb;
-	if (!sb_init(&sb, 4096))
+	if (!sb_init(&sb, 12 * 1024))		// ~9 KB for 250 rows (PSRAM)
 	{
 		return ESP_ERR_NO_MEM;
 	}

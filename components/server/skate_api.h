@@ -17,8 +17,9 @@
  *
  * device -> browser: {"t": "...", ...}
  *   hello (firmware constants + label catalog), labels, state (also every 2 s
- *   as a heartbeat), live (25 Hz samples, batched), capture (decimated preview
- *   of the pending capture), samples, info, error
+ *   as a heartbeat; imu.mount = calibrated up axis), live (25 Hz samples,
+ *   batched), capture (pending capture at 100 Hz, for the chart and the 3D
+ *   replay), samples, info, error
  *
  * Handlers never touch raw IMU data or the dataset directly: commands are
  * posted to recorder_task, reads go through the thread-safe recorder API.
