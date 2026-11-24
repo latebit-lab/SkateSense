@@ -58,6 +58,12 @@
         <h2>Session</h2>
         <label for="riderInput">Rider</label>
         <input type="text" id="riderInput" maxlength="31" autocomplete="off" placeholder="Name">
+        <button type="button" id="stanceSwitch" class="stance-switch" role="switch" aria-checked="false"
+                aria-label="Stance: regular or goofy" data-stance="regular">
+          <span class="stance-knob" aria-hidden="true"></span>
+          <span class="stance-opt" data-opt="regular">Regular</span>
+          <span class="stance-opt" data-opt="goofy">Goofy</span>
+        </button>
         <label for="obstacleSelect">Obstacle</label>
         <select id="obstacleSelect"></select>
         <button id="btnSession" class="btn primary big">Start session</button>

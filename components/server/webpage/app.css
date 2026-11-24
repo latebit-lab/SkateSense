@@ -167,6 +167,47 @@ input[type="file"]::file-selector-button {
   transition: all 0.25s ease;
 }
 
+/* --- Stance switch (Regular | Goofy), a two-position slider --- */
+.stance-switch {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  width: 100%;
+  min-height: 48px;
+  margin: 4px 0 8px;
+  padding: 4px;
+  border: 1px solid #444;
+  border-radius: 12px;
+  background: var(--panel);
+  font: inherit;
+  cursor: pointer;
+  user-select: none;
+  box-shadow: inset 2px 2px 5px rgba(0,0,0,0.5), inset -2px -2px 5px rgba(255,255,255,0.05);
+}
+.stance-knob {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 4px;
+  width: calc(50% - 4px);
+  border-radius: 9px;
+  background: var(--accent);
+  box-shadow: inset 2px 2px 5px rgba(255,255,255,0.2), inset -2px -2px 5px rgba(0,0,0,0.6);
+  transition: transform 0.2s ease;
+}
+.stance-switch[data-stance="goofy"] .stance-knob { transform: translateX(100%); }
+.stance-opt {
+  position: relative;
+  align-self: center;
+  text-align: center;
+  font-weight: 500;
+  color: var(--muted);
+  transition: color 0.2s ease;
+}
+.stance-switch[data-stance="regular"] [data-opt="regular"],
+.stance-switch[data-stance="goofy"] [data-opt="goofy"] { color: #fff; text-shadow: 1px 1px 1px #000; }
+.stance-switch:focus-visible { outline: none; border-color: var(--accent); }
+
 /* --- Buttons --- */
 .btn, .label-add .btn {
   display: flex;
@@ -272,8 +313,8 @@ td.zero { color: #666; }
 table.list th, table.list td { padding: 6px 4px; }
 table.list td:last-child { text-align: right; width: 1%; }
 table.list td:nth-child(4) { max-width: 70px; overflow: hidden; text-overflow: ellipsis; }
-/* Obstacle on its own small line under the trick, so the row does not widen */
-.obstacle-note { display: block; color: var(--muted); font-size: 0.8rem; line-height: 1.2; }
+/* Obstacle / stance on their own small line under the trick / rider, so the row does not widen */
+.obstacle-note, .stance-note { display: block; color: var(--muted); font-size: 0.8rem; line-height: 1.2; }
 .del {
   background: var(--panel);
   border: 1px solid #555;

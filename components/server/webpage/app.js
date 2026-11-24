@@ -358,9 +358,39 @@ $("labelsEditor").addEventListener("keydown", ev => {
 
 $("riderInput").value = LS.get("rider", "");
 
+// ---- Stance switch (regular / goofy), remembered per rider name ----------
+function getStance() { return $("stanceSwitch").dataset.stance === "goofy" ? "goofy" : "regular"; }
+function setStance(v) {
+  const sw = $("stanceSwitch");
+  sw.dataset.stance = v === "goofy" ? "goofy" : "regular";
+  sw.setAttribute("aria-checked", String(v === "goofy"));
+}
+const riderKey = r => "stance_" + r.trim().toLowerCase();
+setStance(LS.get(riderKey($("riderInput").value), LS.get("stance", "regular")));
+
+function onStanceChanged() {
+  rememberMeta();
+  if (app.state && app.state.session && sessionMeta().rider) {
+    send(Object.assign({ cmd: "session_start", unix_ms: Date.now() }, sessionMeta()));
+  }
+}
+$("stanceSwitch").addEventListener("click", ev => {
+  // Tapping one side selects it; tapping the selected side toggles.
+  const opt = ev.target.closest("[data-opt]");
+  const next = opt && opt.dataset.opt !== getStance() ? opt.dataset.opt : (getStance() === "goofy" ? "regular" : "goofy");
+  setStance(next);
+  onStanceChanged();
+});
+// A known rider brings back their stance.
+$("riderInput").addEventListener("input", () => {
+  const saved = LS.get(riderKey($("riderInput").value), null);
+  if (saved && saved !== getStance()) setStance(saved);
+});
+
 function sessionMeta() {
   return {
     rider: $("riderInput").value.trim(),
+    stance: getStance(),
     obstacle: $("obstacleSelect").value,
     trick: $("trickSelect").value,
   };
@@ -369,6 +399,8 @@ function sessionMeta() {
 function rememberMeta() {
   const m = sessionMeta();
   LS.set("rider", m.rider); LS.set("obstacle", m.obstacle); LS.set("trick", m.trick);
+  LS.set("stance", m.stance);
+  if (m.rider) LS.set(riderKey(m.rider), m.stance);
 }
 
 $("btnSession").addEventListener("click", () => {
@@ -384,7 +416,7 @@ $("btnSession").addEventListener("click", () => {
   send(Object.assign({ cmd: "session_start", unix_ms: Date.now() }, m));
 });
 
-// Changing the rider or obstacle during a session updates the session (same command).
+// Changing the rider, stance or obstacle during a session updates the session (same command).
 for (const id of ["riderInput", "obstacleSelect"]) {
   $(id).addEventListener("change", () => {
     rememberMeta();
@@ -440,6 +472,7 @@ function onState(s) {
     if (document.activeElement !== $("trickSelect")) $("trickSelect").value = s.trick;
     if (document.activeElement !== $("obstacleSelect") && s.obstacle) $("obstacleSelect").value = s.obstacle;
     if (document.activeElement !== $("riderInput") && s.rider) $("riderInput").value = s.rider;
+    if (s.stance) setStance(s.stance);
   }
 
   // Capture handling: request the preview if we have not seen this capture.
@@ -653,7 +686,7 @@ function renderDatasetFilter() {
 
 function onSamples(m) {
   app.samplesRev = m.rev;
-  app.samples = m.items;   // [id, trick, quality, rider, t_unix_ms, peak_gyro, peak_acc, obstacle]
+  app.samples = m.items;   // [id, trick, quality, rider, t_unix_ms, peak_gyro, peak_acc, obstacle, stance]
   renderDatasetFilter();
   renderSamples();
 }
@@ -679,7 +712,7 @@ function renderSamples() {
   $("dsTable").querySelector("tbody").innerHTML = rows.length ? rows.map(it => `
     <tr>
       <td>${it[0]}</td><td>${esc(pretty(it[1]))}${obstacleNote(it[7])}</td><td>${esc(pretty(it[2]))}</td>
-      <td>${esc(it[3])}</td><td>${fmtTime(it[4])}</td>
+      <td>${esc(it[3])}${it[8] ? `<small class="stance-note">${esc(pretty(it[8]))}</small>` : ""}</td><td>${fmtTime(it[4])}</td>
       <td class="num wide">${Math.round(it[5])} dps</td><td class="num wide">${Number(it[6]).toFixed(1)} g</td>
       <td><button class="del" data-del="${it[0]}" aria-label="Delete sample ${it[0]}">&times;</button></td>
     </tr>`).join("") : `<tr><td colspan="8" class="muted">No samples yet</td></tr>`;
