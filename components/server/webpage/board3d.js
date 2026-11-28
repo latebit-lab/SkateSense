@@ -73,7 +73,7 @@ const TRUCK_X = 0.178, AXLE_Z = -0.042, WHEEL_R = 0.027, WHEEL_HW = 0.016, WHEEL
 const GROUND_Z = AXLE_Z - WHEEL_R;
 
 const COLORS = {
-  grip: "#262626", nose: "#d9955f", ply: "#c9a777", bottom: "#d9955f",
+  grip: "#262626", notch: "#d9955f", ply: "#c9a777", bottom: "#d9955f",
   metal: "#a3a7ad", wheel: "#ece6d6",
 };
 
@@ -90,8 +90,11 @@ function buildModel() {
   };
 
   // Deck: stations along x (half width h, kick height z), rounded ends.
+  // Tail notch (a coloured stripe, not a geometric cutout): the nose is on
+  // +X, so the stripe sits on -X, a bit inboard of the tail's own kick.
+  const TAIL_NOTCH_X0 = -0.20, TAIL_NOTCH_X1 = -0.18;
   const r = DECK_W / 2, straight = DECK_L / 2 - r;
-  const xs = new Set([0, 0.1, 0.2, KICK_START, 0.235, 0.255].flatMap(x => [x, -x]));
+  const xs = new Set([0, 0.1, 0.2, KICK_START, TAIL_NOTCH_X0, TAIL_NOTCH_X1].flatMap(x => [x, -x]));
   for (let k = 0; k <= 7; k++) {
     const th = (k / 7) * Math.PI / 2;
     const x = straight + r * Math.sin(th);
@@ -107,9 +110,9 @@ function buildModel() {
   for (let i = 0; i + 1 < st.length; i++) {
     const a = st[i], b = st[i + 1];
     const xm = (a.x + b.x) / 2;
-    const nose = a.x >= 0.235 - 1e-6 && b.x <= 0.255 + 1e-6;
+    const notch = a.x >= TAIL_NOTCH_X0 - 1e-6 && b.x <= TAIL_NOTCH_X1 + 1e-6;
     face([[a.x, -a.h, a.z + t], [b.x, -b.h, b.z + t], [b.x, b.h, b.z + t], [a.x, a.h, a.z + t]],
-         nose ? COLORS.nose : COLORS.grip, [0, 0, 1]);
+         notch ? COLORS.notch : COLORS.grip, [0, 0, 1]);
     face([[a.x, -a.h, a.z - t], [b.x, -b.h, b.z - t], [b.x, b.h, b.z - t], [a.x, a.h, a.z - t]], COLORS.bottom, [0, 0, -1]);
     const out = xm - Math.max(-straight, Math.min(straight, xm));   // outward x component at the ends
     for (const s of [1, -1]) {
