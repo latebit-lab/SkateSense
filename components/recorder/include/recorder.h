@@ -92,7 +92,16 @@ typedef struct {
 			label_name_t obstacle;
 			int64_t browser_unix_ms;	// browser clock at session start (0 = unknown)
 		} session;						// SESSION_START
-		label_name_t name;				// SELECT_TRICK (trick), LABEL (quality)
+		label_name_t name;				// SELECT_TRICK (trick)
+		struct {
+			label_name_t quality;
+			// Trim range into the pending capture's data[], applied before
+			// the sample is saved. trim_end == 0 means "no trim" (the full
+			// capture is kept), so older browser pages that never send a
+			// range keep working unchanged.
+			uint16_t trim_start;
+			uint16_t trim_end;			// exclusive
+		} trim_label;					// LABEL
 		uint32_t id;					// DELETE
 		imu_thresholds_t thresholds;	// SET_THRESHOLDS
 		struct {

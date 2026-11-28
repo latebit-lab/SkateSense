@@ -274,7 +274,12 @@ static const char *trigger_str(uint8_t src)
 }
 
 /** Builds the metadata JSON for @p e + @p cap into s_meta. @return length, 0 on error. */
-static size_t build_meta(const rec_entry_t *e, const capture_t *cap)
+/**
+ * @param trig_index trigger sample index within the (possibly trimmed)
+ *                    range being saved, clamped to [0, len)
+ * @param len         number of samples being saved (<= cap->len)
+ */
+static size_t build_meta(const rec_entry_t *e, const capture_t *cap, uint16_t trig_index, uint16_t len)
 {
 	cJSON *obj = cJSON_CreateObject();
 	if (obj == NULL)
@@ -288,12 +293,12 @@ static size_t build_meta(const rec_entry_t *e, const capture_t *cap)
 	cJSON_AddStringToObject(obj, "stance", recorder_stance_str(e->stance));
 	cJSON_AddStringToObject(obj, "obstacle", e->obstacle);
 	cJSON_AddNumberToObject(obj, "t_unix_ms", (double)e->t_unix_ms);
-	cJSON_AddNumberToObject(obj, "trigger_index", cap->trigger_index);
+	cJSON_AddNumberToObject(obj, "trigger_index", trig_index);
 	cJSON_AddNumberToObject(obj, "uptime_ms", (double)(cap->trigger_uptime_us / 1000));
 	cJSON_AddNumberToObject(obj, "peak_gyro_dps", round(e->peak_gyro_dps * 10.0) / 10.0);
 	cJSON_AddNumberToObject(obj, "peak_acc_g", round(e->peak_acc_g * 100.0) / 100.0);
 	cJSON_AddStringToObject(obj, "trigger", trigger_str(cap->trigger_source));
-	cJSON_AddNumberToObject(obj, "n", cap->len);
+	cJSON_AddNumberToObject(obj, "n", len);
 
 	const bool ok = cJSON_PrintPreallocated(obj, s_meta, META_CAP, false);
 	cJSON_Delete(obj);
@@ -678,7 +683,11 @@ static void cmd_select_trick(const char *trick)
 	ESP_LOGI(TAG, "Trick selected: %s", trick);
 }
 
-static void cmd_label(const char *quality)
+/**
+ * @param trim_start, trim_end  range to keep from the pending capture's
+ *        data[], [trim_start, trim_end). trim_end == 0 means "no trim".
+ */
+static void cmd_label(const char *quality, uint16_t trim_start, uint16_t trim_end)
 {
 	if (!labels_contains(LABEL_CAT_QUALITY, quality))
 	{
@@ -720,7 +729,21 @@ static void cmd_label(const char *quality)
 	e.peak_gyro_dps = cap->peak_gyro_dps;
 	e.peak_acc_g = cap->peak_acc_g;
 
-	const size_t meta_len = build_meta(&e, cap);
+	// Valid range: trim_end == 0 (no trim requested, or stale/out-of-range
+	// values from a browser page that disagrees with this capture's length)
+	// keeps the whole capture.
+	uint16_t start = trim_start;
+	uint16_t end = trim_end;
+	if (end == 0 || end > cap->len || start >= end)
+	{
+		start = 0;
+		end = cap->len;
+	}
+	const uint16_t eff_len = end - start;
+	const uint16_t eff_trigger = (cap->trigger_index > start) ? (cap->trigger_index - start < eff_len ?
+			cap->trigger_index - start : eff_len - 1) : 0;
+
+	const size_t meta_len = build_meta(&e, cap, eff_trigger, eff_len);
 	if (meta_len == 0)
 	{
 		notice(REC_NOTICE_ERROR, "Could not encode sample #%u", (unsigned)e.id);
@@ -729,8 +752,8 @@ static void cmd_label(const char *quality)
 	// imu_sample_t is int16[6] and the ESP32 is little-endian, so the capture
 	// buffer already has the documented on-disk layout.
 	size_t len = 0;
-	if (store_append_record(STORE_REC_SAMPLE, e.id, s_meta, meta_len, cap->data,
-							(size_t)cap->len * sizeof(imu_sample_t), file_bytes, &len) != ESP_OK)
+	if (store_append_record(STORE_REC_SAMPLE, e.id, s_meta, meta_len, &cap->data[start],
+							(size_t)eff_len * sizeof(imu_sample_t), file_bytes, &len) != ESP_OK)
 	{
 		notice(REC_NOTICE_ERROR, "Storage full? Sample not saved - export + clear, or Skip");
 		return;
@@ -1001,7 +1024,8 @@ static void handle_cmd(const recorder_cmd_t *cmd)
 		case REC_CMD_SESSION_START:		cmd_session_start(cmd); break;
 		case REC_CMD_SESSION_STOP:		cmd_session_stop(); break;
 		case REC_CMD_SELECT_TRICK:		cmd_select_trick(cmd->name); break;
-		case REC_CMD_LABEL:				cmd_label(cmd->name); break;
+		case REC_CMD_LABEL:				cmd_label(cmd->trim_label.quality, cmd->trim_label.trim_start,
+												  cmd->trim_label.trim_end); break;
 		case REC_CMD_SKIP:				cmd_skip(); break;
 		case REC_CMD_UNDO_LAST:			cmd_undo_last(); break;
 		case REC_CMD_DELETE:			cmd_delete(cmd->id); break;

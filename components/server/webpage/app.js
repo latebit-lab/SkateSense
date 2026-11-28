@@ -60,9 +60,12 @@ const app = {
   noticeSeq: null,
   samplesRev: -1,        // dataset rev of the rendered sample list
   samples: [],
+  compareSel: new Set(), // ids ticked for comparison in the dataset tab
+  sampleDataReqs: new Map(), // id -> { resolve, reject }, awaiting a "sample_data" reply
   live: [],              // recent live samples [ax,ay,az,gx,gy,gz]
   liveDirty: false,
   preview: null,         // { d: [...], trig }
+  trim: null,            // { start, end } indices into preview.d, end exclusive; null = no trim
 };
 const LIVE_POINTS = 250;   // 10 s at 25 Hz
 
@@ -148,6 +151,7 @@ function handleMessage(m) {
     case "live":    onLive(m.d); break;
     case "capture": onCapture(m); break;
     case "samples": onSamples(m); break;
+    case "sample_data": onSampleData(m); break;
     case "info":    onInfo(m); break;
     case "error":   toast(m.msg, "error"); break;
     default: break;
@@ -218,7 +222,11 @@ $("qualityButtons").addEventListener("click", ev => {
   // Apply the trick currently in the dropdown (may have been corrected after landing).
   const trick = $("trickSelect").value;
   if (app.state && trick !== app.state.trick) send({ cmd: "select_trick", trick });
-  send({ cmd: "label", quality: b.dataset.quality });
+  const cmd = { cmd: "label", quality: b.dataset.quality };
+  // Only send a range when the user actually dragged a handle - the device
+  // treats a missing/full range as "keep the whole capture".
+  if (app.trim) Object.assign(cmd, { trim_start: app.trim.start, trim_end: app.trim.end });
+  send(cmd);
 });
 
 /** Normalizes user input into a label name: lowercase, [a-z0-9_]. */
@@ -532,12 +540,14 @@ function renderLabelPanel() {
   $("captureInfo").textContent = `Capture #${p.seq} - peak ${p.peak_gyro} dps / ${p.peak_acc} g (${p.trigger})`;
   $("autoSkip").textContent = p.auto_skip_ms > 0 ? `auto-skip in ${Math.ceil(p.auto_skip_ms / 1000)} s` : "";
   if (app.preview) drawChart($("previewChart"), app.preview.d, { trigger: app.preview.trig });
+  renderTrim();
 }
 
 function onCapture(m) {
   const isNew = m.seq !== app.previewSeq;
   app.previewSeq = m.seq;
-  app.preview = { d: m.d, trig: m.trigger_index };
+  app.preview = { d: m.d, trig: m.trigger_index, decim: m.decim || 1 };
+  app.trim = null; // each new capture starts untrimmed - trick length varies, so no fixed default
   board3d.setReplay(m.d, (m.decim || 1) / ((app.hello && app.hello.rate) || 200), m.trigger_index, m.seq);
   render3dButtons();
   renderLabelPanel();
@@ -655,6 +665,116 @@ function niceRange(v) {
   return Math.ceil(v);
 }
 
+// ======================================================================
+// Trim handles on the capture preview (shorten/lengthen the saved sample)
+// ======================================================================
+
+// Shade elements are rebuilt on every render; only the two handle divs are fixed in the DOM.
+function clearTrimShades() {
+  $("trimWrap").querySelectorAll(".trim-shade").forEach(el => el.remove());
+}
+
+function trimRange() {
+  const n = app.preview ? app.preview.d.length : 0;
+  return app.trim || { start: 0, end: n };
+}
+
+function renderTrim() {
+  const wrap = $("trimWrap");
+  clearTrimShades();
+  if (!app.preview || app.preview.d.length < 2) {
+    $("trimHandle0").classList.add("hidden");
+    $("trimHandle1").classList.add("hidden");
+    $("trimInfo").textContent = "";
+    $("btnTrimReset").classList.add("hidden");
+    return;
+  }
+  const n = app.preview.d.length;
+  const { start, end } = trimRange();
+  const w = wrap.clientWidth;
+  const xOf = i => (i / (n - 1)) * w;
+
+  $("trimHandle0").classList.remove("hidden");
+  $("trimHandle1").classList.remove("hidden");
+  $("trimHandle0").style.left = xOf(start) + "px";
+  $("trimHandle1").style.left = xOf(end - 1) + "px";
+
+  if (start > 0) {
+    const shade = document.createElement("div");
+    shade.className = "trim-shade";
+    shade.style.left = "0"; shade.style.width = xOf(start) + "px";
+    wrap.appendChild(shade);
+  }
+  if (end < n) {
+    const shade = document.createElement("div");
+    shade.className = "trim-shade";
+    shade.style.left = xOf(end - 1) + "px"; shade.style.right = "0";
+    wrap.appendChild(shade);
+  }
+
+  const trimmed = start > 0 || end < n;
+  const rate = (app.hello && app.hello.rate) || 200;
+  const decim = (app.preview && app.preview.decim) || 1;
+  const ms = Math.round((end - start) * decim / rate * 1000);
+  $("trimInfo").textContent = trimmed ? `Trimmed to ${ms} ms (drag the handles to adjust)` : `${ms} ms - drag the handles to trim`;
+  $("btnTrimReset").classList.toggle("hidden", !trimmed);
+}
+
+// Pointer drag on either handle. Dragging past the other handle swaps which
+// edge it controls, so the user can freely narrow the range from both sides.
+let trimDrag = null; // { edge: 0|1, pointerId }
+
+function trimPointerToIndex(clientX) {
+  const wrap = $("trimWrap");
+  const n = app.preview.d.length;
+  const rect = wrap.getBoundingClientRect();
+  const frac = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+  return Math.round(frac * (n - 1));
+}
+
+function onTrimPointerDown(ev) {
+  if (!app.preview) return;
+  const handle = ev.currentTarget;
+  trimDrag = { edge: Number(handle.dataset.edge), pointerId: ev.pointerId };
+  handle.classList.add("dragging");
+  try { handle.setPointerCapture(ev.pointerId); } catch (e) { /* pointer already gone */ }
+  ev.preventDefault();
+}
+
+function onTrimPointerMove(ev) {
+  if (!trimDrag || ev.pointerId !== trimDrag.pointerId || !app.preview) return;
+  const n = app.preview.d.length;
+  const idx = trimPointerToIndex(ev.clientX);
+  let { start, end } = trimRange();
+  if (trimDrag.edge === 0) start = idx; else end = idx + 1;
+  // Crossing the other handle swaps roles instead of collapsing the range.
+  if (start >= end) {
+    if (trimDrag.edge === 0) { start = end - 1; end = idx + 1; trimDrag.edge = 1; }
+    else { end = start + 1; start = idx; trimDrag.edge = 0; }
+    $("trimHandle0").classList.toggle("dragging", trimDrag.edge === 0);
+    $("trimHandle1").classList.toggle("dragging", trimDrag.edge === 1);
+  }
+  start = Math.max(0, Math.min(start, n - 2));
+  end = Math.max(start + 1, Math.min(end, n));
+  app.trim = { start, end };
+  renderTrim();
+}
+
+function onTrimPointerUp(ev) {
+  if (!trimDrag || ev.pointerId !== trimDrag.pointerId) return;
+  $("trimHandle0").classList.remove("dragging");
+  $("trimHandle1").classList.remove("dragging");
+  trimDrag = null;
+}
+
+for (const id of ["trimHandle0", "trimHandle1"]) {
+  $(id).addEventListener("pointerdown", onTrimPointerDown);
+  $(id).addEventListener("pointermove", onTrimPointerMove);
+  $(id).addEventListener("pointerup", onTrimPointerUp);
+  $(id).addEventListener("pointercancel", onTrimPointerUp);
+}
+$("btnTrimReset").addEventListener("click", () => { app.trim = null; renderTrim(); });
+
 window.addEventListener("resize", () => { app.liveDirty = true; renderLabelPanel(); });
 
 // ======================================================================
@@ -767,20 +887,173 @@ function obstacleNote(o) {
 function renderSamples() {
   const f = $("dsFilter").value;
   const rows = app.samples.filter(it => !f || it[1] === f).slice().reverse();
+  const ids = new Set(rows.map(it => it[0]));
+  // Drop selections for samples no longer shown (deleted, or filtered out).
+  for (const id of [...app.compareSel]) if (!ids.has(id)) app.compareSel.delete(id);
   $("dsTable").querySelector("tbody").innerHTML = rows.length ? rows.map(it => `
     <tr>
+      <td class="sel"><input type="checkbox" class="row-pick" data-pick="${it[0]}" aria-label="Select sample ${it[0]} for comparison" ${app.compareSel.has(it[0]) ? "checked" : ""}></td>
       <td>${it[0]}</td><td>${esc(pretty(it[1]))}${obstacleNote(it[7])}</td><td>${esc(pretty(it[2]))}</td>
       <td>${esc(it[3])}${it[8] ? `<small class="stance-note">${esc(pretty(it[8]))}</small>` : ""}</td><td>${fmtTime(it[4])}</td>
       <td class="num wide">${Math.round(it[5])} dps</td><td class="num wide">${Number(it[6]).toFixed(1)} g</td>
+      <td><button class="view-btn" data-view="${it[0]}" aria-label="Preview trajectory of sample ${it[0]}">&#9654;</button></td>
       <td><button class="del" data-del="${it[0]}" aria-label="Delete sample ${it[0]}">&times;</button></td>
-    </tr>`).join("") : `<tr><td colspan="8" class="muted">No samples yet</td></tr>`;
+    </tr>`).join("") : `<tr><td colspan="9" class="muted">No samples yet</td></tr>`;
+  $("compareBar").classList.toggle("hidden", rows.length === 0);
+  renderCompareBar();
+}
+
+function renderCompareBar() {
+  const n = app.compareSel.size;
+  $("compareHint").textContent = n === 0 ? "Tick two rows to compare" : n === 1 ? "Tick one more row" : `${n} selected`;
+  $("btnCompare").disabled = n !== 2;
 }
 
 $("dsFilter").addEventListener("change", renderSamples);
 
 $("dsTable").addEventListener("click", ev => {
-  const b = ev.target.closest("button[data-del]");
-  if (b && confirm(`Delete sample #${b.dataset.del}?`)) send({ cmd: "delete", id: Number(b.dataset.del) });
+  const del = ev.target.closest("button[data-del]");
+  if (del) { if (confirm(`Delete sample #${del.dataset.del}?`)) send({ cmd: "delete", id: Number(del.dataset.del) }); return; }
+  const view = ev.target.closest("button[data-view]");
+  if (view) { openPreview(Number(view.dataset.view)); return; }
+});
+
+$("dsTable").addEventListener("change", ev => {
+  const pick = ev.target.closest("input[data-pick]");
+  if (!pick) return;
+  const id = Number(pick.dataset.pick);
+  if (pick.checked) {
+    if (app.compareSel.size >= 2) { pick.checked = false; toast("Only two samples can be compared at once", "warn"); return; }
+    app.compareSel.add(id);
+  } else {
+    app.compareSel.delete(id);
+  }
+  renderCompareBar();
+});
+
+$("btnCompare").addEventListener("click", () => {
+  const [a, b] = [...app.compareSel];
+  if (a !== undefined && b !== undefined) openCompare(a, b);
+});
+
+// ----------------------------------------------------------------------
+// Trajectory preview / comparison (fetches the full IMU samples of a
+// *stored* record on demand - the live 3D view above only replays the
+// capture pending a label).
+// ----------------------------------------------------------------------
+
+function sampleLabel(id) {
+  const it = app.samples.find(s => s[0] === id);
+  return it ? `#${id} ${pretty(it[1])} / ${pretty(it[2])}` : `#${id}`;
+}
+
+/** Resolves with {d, trigger_index} for a stored sample, fetched over the WebSocket.
+ *  Keyed by id, so two samples (as fetched for the compare modal) can be in flight at once. */
+function fetchSampleData(id) {
+  return new Promise((resolve, reject) => {
+    if (!send({ cmd: "get_sample_data", id })) { reject(new Error("offline")); return; }
+    const prev = app.sampleDataReqs.get(id);
+    if (prev) prev.reject(new Error("superseded"));
+    const req = { resolve, reject };
+    app.sampleDataReqs.set(id, req);
+    setTimeout(() => {
+      if (app.sampleDataReqs.get(id) !== req) return;   // already resolved or superseded
+      app.sampleDataReqs.delete(id);
+      reject(new Error("timeout"));
+    }, 5000);
+  });
+}
+
+function onSampleData(m) {
+  const req = app.sampleDataReqs.get(m.id);
+  if (!req) return;
+  app.sampleDataReqs.delete(m.id);
+  req.resolve(m);
+}
+
+function replayDt(decim) { return (decim || 1) / ((app.hello && app.hello.rate) || 200); }
+
+let previewBoard3d = null, compareBoard3dA = null, compareBoard3dB = null;
+const MODAL_SPEEDS = [0.5, 0.25, 1];
+
+function syncModalAxes(b3d) {
+  b3d.setScales(app.hello && app.hello.acc_lsb_per_g, app.hello && app.hello.gyro_lsb_per_dps, replayDt(1));
+  b3d.setAxes(mount3d || "", $("noseAxis").value);
+}
+
+async function openPreview(id) {
+  if (!previewBoard3d) previewBoard3d = new Board3D($("previewBoard3d"));
+  $("previewTitle").textContent = `Trajectory - ${sampleLabel(id)}`;
+  $("previewModal").classList.remove("hidden");
+  syncModalAxes(previewBoard3d);
+  previewBoard3d.speed = MODAL_SPEEDS[0];
+  previewBoard3d.active = true;
+  previewBoard3d.clearReplay();
+  try {
+    const m = await fetchSampleData(id);
+    previewBoard3d.setReplay(m.d, replayDt(m.decim), m.trigger_index, `p${m.id}`);
+  } catch (e) { toast("Could not load sample #" + id, "error"); closePreview(); }
+}
+
+function closePreview() {
+  $("previewModal").classList.add("hidden");
+  if (previewBoard3d) { previewBoard3d.active = false; previewBoard3d.clearReplay(); }
+}
+
+$("previewClose").addEventListener("click", closePreview);
+$("previewReset").addEventListener("click", () => previewBoard3d && previewBoard3d.resetView());
+$("previewSpeed").addEventListener("click", () => {
+  if (!previewBoard3d) return;
+  previewBoard3d.speed = MODAL_SPEEDS[(MODAL_SPEEDS.indexOf(previewBoard3d.speed) + 1) % MODAL_SPEEDS.length];
+  $("previewSpeed").innerHTML = `${previewBoard3d.speed}&times;`;
+});
+
+async function openCompare(idA, idB) {
+  if (!compareBoard3dA) compareBoard3dA = new Board3D($("compareBoard3dA"));
+  if (!compareBoard3dB) compareBoard3dB = new Board3D($("compareBoard3dB"));
+  $("compareTitleA").textContent = sampleLabel(idA);
+  $("compareTitleB").textContent = sampleLabel(idB);
+  $("compareModal").classList.remove("hidden");
+  for (const b3d of [compareBoard3dA, compareBoard3dB]) {
+    syncModalAxes(b3d);
+    b3d.speed = MODAL_SPEEDS[0];
+    b3d.active = true;
+    b3d.clearReplay();
+  }
+  try {
+    const [ma, mb] = await Promise.all([fetchSampleData(idA), fetchSampleData(idB)]);
+    compareBoard3dA.setReplay(ma.d, replayDt(ma.decim), ma.trigger_index, `cA${ma.id}`);
+    compareBoard3dB.setReplay(mb.d, replayDt(mb.decim), mb.trigger_index, `cB${mb.id}`);
+  } catch (e) { toast("Could not load the samples to compare", "error"); closeCompare(); }
+}
+
+function closeCompare() {
+  $("compareModal").classList.add("hidden");
+  for (const b3d of [compareBoard3dA, compareBoard3dB]) {
+    if (b3d) { b3d.active = false; b3d.clearReplay(); }
+  }
+}
+
+$("compareClose").addEventListener("click", closeCompare);
+$("compareReset").addEventListener("click", () => {
+  if (compareBoard3dA) compareBoard3dA.resetView();
+  if (compareBoard3dB) compareBoard3dB.resetView();
+});
+$("compareSpeed").addEventListener("click", () => {
+  if (!compareBoard3dA) return;
+  const speed = MODAL_SPEEDS[(MODAL_SPEEDS.indexOf(compareBoard3dA.speed) + 1) % MODAL_SPEEDS.length];
+  compareBoard3dA.speed = speed;
+  if (compareBoard3dB) compareBoard3dB.speed = speed;
+  $("compareSpeed").innerHTML = `${speed}&times;`;
+});
+
+// Click outside the modal card, or Escape, closes whichever modal is open.
+$("previewModal").addEventListener("click", ev => { if (ev.target === $("previewModal")) closePreview(); });
+$("compareModal").addEventListener("click", ev => { if (ev.target === $("compareModal")) closeCompare(); });
+document.addEventListener("keydown", ev => {
+  if (ev.key !== "Escape") return;
+  if (!$("previewModal").classList.contains("hidden")) closePreview();
+  if (!$("compareModal").classList.contains("hidden")) closeCompare();
 });
 
 $("btnCompact").addEventListener("click", () => send({ cmd: "compact" }));

@@ -329,6 +329,61 @@ static bool build_capture(sb_t *sb)
 	return ok;
 }
 
+/** @return false if the sample does not exist or could not be read. */
+static bool build_sample_data(sb_t *sb, uint32_t id)
+{
+	recorder_export_entry_t *entries = NULL;
+	size_t n = 0;
+	if (recorder_export_snapshot(&entries, &n) != ESP_OK)
+	{
+		return false;
+	}
+	const recorder_export_entry_t *found = NULL;
+	for (size_t i = 0; i < n; i++)
+	{
+		if (entries[i].id == id)
+		{
+			found = &entries[i];
+			break;
+		}
+	}
+	if (found == NULL)
+	{
+		heap_caps_free(entries);
+		return false;
+	}
+
+	bool ok = false;
+	char *meta = heap_caps_malloc(REC_META_MAX + 1, MALLOC_CAP_SPIRAM);
+	uint8_t *raw = heap_caps_malloc(REC_DATA_MAX, MALLOC_CAP_SPIRAM);
+	size_t bytes = 0;
+	if (meta != NULL && raw != NULL &&
+		recorder_read_record(found, meta, REC_META_MAX + 1, raw, REC_DATA_MAX, &bytes) == ESP_OK &&
+		(bytes % sizeof(imu_sample_t)) == 0)
+	{
+		cJSON *obj = cJSON_Parse(meta);
+		const cJSON *trig_j = (obj != NULL) ? cJSON_GetObjectItemCaseSensitive(obj, "trigger_index") : NULL;
+		const double trig = cJSON_IsNumber(trig_j) ? trig_j->valuedouble : 0;
+		cJSON_Delete(obj);
+
+		const size_t n_samples = bytes / sizeof(imu_sample_t);
+		sb_printf(sb, "{\"t\":\"sample_data\",\"id\":%" PRIu32 ",\"decim\":%d,\"trigger_index\":%u,\"d\":[",
+				  id, PREVIEW_DECIM, (unsigned)(trig / PREVIEW_DECIM));
+		for (size_t i = 0, c = 0; i < n_samples; i += PREVIEW_DECIM, c++)
+		{
+			const imu_sample_t *s = (const imu_sample_t *)(raw + i * sizeof(imu_sample_t));
+			if (c > 0) sb_printf(sb, ",");
+			append_sample_row(sb, s);
+		}
+		sb_printf(sb, "]}");
+		ok = true;
+	}
+	heap_caps_free(meta);
+	heap_caps_free(raw);
+	heap_caps_free(entries);
+	return ok;
+}
+
 static void build_samples(sb_t *sb)
 {
 	recorder_status_t st;
@@ -531,7 +586,25 @@ static const char *parse_recorder_cmd(const char *name, const cJSON *msg, record
 	if (strcmp(name, "label") == 0)
 	{
 		cmd->type = REC_CMD_LABEL;
-		return get_name(msg, "quality", cmd->name) ? NULL : "label needs quality";
+		if (!get_name(msg, "quality", cmd->trim_label.quality))
+		{
+			return "label needs quality";
+		}
+		// trim_start/trim_end are optional, in preview-chart units (indices
+		// into the decimated "capture"/"sample_data" d[] the browser drew
+		// the trim handles over); scale back up to full-rate capture indices.
+		const cJSON *ts = cJSON_GetObjectItemCaseSensitive(msg, "trim_start");
+		const cJSON *te = cJSON_GetObjectItemCaseSensitive(msg, "trim_end");
+		if (cJSON_IsNumber(ts) && cJSON_IsNumber(te))
+		{
+			if (ts->valuedouble < 0 || te->valuedouble <= ts->valuedouble || te->valuedouble > PREVIEW_MAX_POINTS)
+			{
+				return "invalid trim range";
+			}
+			cmd->trim_label.trim_start = (uint16_t)(ts->valuedouble * PREVIEW_DECIM);
+			cmd->trim_label.trim_end = (uint16_t)(te->valuedouble * PREVIEW_DECIM);
+		}
+		return NULL;
 	}
 	if (strcmp(name, "delete") == 0)
 	{
@@ -671,6 +744,28 @@ static esp_err_t ws_handle_message(httpd_req_t *req, const char *text)
 	else if (strcmp(name, "get_samples") == 0) err = send_built(req, build_samples, 4096);
 	else if (strcmp(name, "get_info") == 0)    err = send_built(req, build_info, 1024);
 	else if (strcmp(name, "get_capture") == 0) err = send_capture(req);
+	else if (strcmp(name, "get_sample_data") == 0)
+	{
+		const cJSON *id_j = cJSON_GetObjectItemCaseSensitive(msg, "id");
+		if (!cJSON_IsNumber(id_j) || id_j->valuedouble < 1 || id_j->valuedouble > UINT32_MAX)
+		{
+			err = ws_reply_error(req, "get_sample_data needs id");
+		}
+		else
+		{
+			sb_t sb;
+			if (!sb_init(&sb, 12 * 1024))
+			{
+				err = ESP_ERR_NO_MEM;
+			}
+			else
+			{
+				if (build_sample_data(&sb, (uint32_t)id_j->valuedouble)) err = ws_reply(req, &sb);
+				else err = ws_reply_error(req, "sample not found");
+				sb_free(&sb);
+			}
+		}
+	}
 	else
 	{
 		recorder_cmd_t cmd;

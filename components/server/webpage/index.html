@@ -40,7 +40,15 @@
           <span id="autoSkip" class="muted"></span>
         </div>
         <div id="captureInfo" class="muted"></div>
-        <canvas id="previewChart" class="chart preview"></canvas>
+        <div id="trimWrap" class="trim-wrap">
+          <canvas id="previewChart" class="chart preview"></canvas>
+          <div id="trimHandle0" class="trim-handle" data-edge="0"></div>
+          <div id="trimHandle1" class="trim-handle" data-edge="1"></div>
+        </div>
+        <div class="row-between">
+          <span id="trimInfo" class="muted"></span>
+          <button id="btnTrimReset" class="btn small secondary hidden">Reset trim</button>
+        </div>
         <div id="qualityButtons" class="grid2 quality-buttons"></div>
         <div class="grid2">
           <button id="btnSkip" class="btn secondary">Skip (discard)<span class="kbd">S</span></button>
@@ -167,12 +175,17 @@
           <h2>Samples</h2>
           <select id="dsFilter" class="compact"></select>
         </div>
+        <p class="hint">Tick two rows to compare their 3D trajectories side by side.</p>
         <div class="table-wrap">
           <table id="dsTable" class="list">
-            <thead><tr><th>#</th><th>Trick</th><th>Quality</th><th>Rider</th><th>Time</th>
-              <th class="num wide">Peak gyro</th><th class="num wide">Peak acc</th><th></th></tr></thead>
+            <thead><tr><th></th><th>#</th><th>Trick</th><th>Quality</th><th>Rider</th><th>Time</th>
+              <th class="num wide">Peak gyro</th><th class="num wide">Peak acc</th><th></th><th></th></tr></thead>
             <tbody></tbody>
           </table>
+        </div>
+        <div id="compareBar" class="compare-bar hidden">
+          <span id="compareHint" class="muted"></span>
+          <button id="btnCompare" class="btn primary small" disabled>Compare</button>
         </div>
       </div>
     </section>
@@ -219,6 +232,52 @@
       </div>
     </section>
   </main>
+
+  <!-- ===================== TRAJECTORY PREVIEW (one sample) ===================== -->
+  <div id="previewModal" class="modal-overlay hidden">
+    <div class="modal">
+      <div class="row-between">
+        <h2 id="previewTitle">Trajectory</h2>
+        <button id="previewClose" class="btn small secondary">Close</button>
+      </div>
+      <div class="card">
+        <div class="row-between">
+          <h2></h2>
+          <div class="btn-row">
+            <button id="previewSpeed" class="btn small secondary" title="Replay speed">0.5&times;</button>
+            <button id="previewReset" class="btn small secondary" title="Default camera">Reset</button>
+          </div>
+        </div>
+        <canvas id="previewBoard3d" class="chart board3d modal-board3d"></canvas>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================== TRAJECTORY COMPARISON (two samples) ===================== -->
+  <div id="compareModal" class="modal-overlay hidden">
+    <div class="modal modal-wide">
+      <div class="row-between">
+        <h2>Compare trajectories</h2>
+        <button id="compareClose" class="btn small secondary">Close</button>
+      </div>
+      <div class="cols cols-compare">
+        <div class="card">
+          <h2 id="compareTitleA">Sample A</h2>
+          <canvas id="compareBoard3dA" class="chart board3d modal-board3d"></canvas>
+        </div>
+        <div class="card">
+          <h2 id="compareTitleB">Sample B</h2>
+          <canvas id="compareBoard3dB" class="chart board3d modal-board3d"></canvas>
+        </div>
+      </div>
+      <div class="card">
+        <div class="btn-row">
+          <button id="compareSpeed" class="btn small secondary" title="Replay speed">0.5&times;</button>
+          <button id="compareReset" class="btn small secondary" title="Default camera">Reset</button>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <div id="toast" class="toast hidden"></div>
 
