@@ -11,16 +11,15 @@ menu "SkateSense IMU (MPU6050)"
     config IMU_I2C_SDA_GPIO
         int "MPU6050 SDA GPIO"
         range 0 39
-        default 14
+        default 26
         help
             GPIO connected to the MPU6050 SDA pin. GPIO34-39 are
-            input-only and cannot be used for SDA/SCL. GPIO14 toggles
-            briefly at boot, which is harmless for the MPU6050.
+            input-only and cannot be used for SDA/SCL.
 
     config IMU_I2C_SCL_GPIO
         int "MPU6050 SCL GPIO"
         range 0 39
-        default 25
+        default 27
         help
             GPIO connected to the MPU6050 SCL pin. Do not use GPIO12: it is
             the flash-voltage strapping pin, and the breakout's pull-up would
@@ -29,12 +28,13 @@ menu "SkateSense IMU (MPU6050)"
     config IMU_INT_GPIO
         int "MPU6050 INT (data-ready) GPIO"
         range -1 39
-        default 4
+        default 14
         help
             GPIO connected to the MPU6050 INT pin (data-ready pulse, active
-            high). Set -1 if INT is not wired: the IMU task then drains the
-            MPU FIFO on a timer (IMU_POLL_MS) instead, with no sample loss
-            but higher latency for the live chart.
+            high). GPIO14 toggles briefly at boot, which is harmless here.
+            Set -1 if INT is not wired: the IMU task then drains the MPU
+            FIFO on a timer (IMU_POLL_MS) instead, with no sample loss but
+            higher latency for the live chart.
 
     config IMU_I2C_ADDRESS
         hex "MPU6050 I2C address"
