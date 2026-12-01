@@ -1,4 +1,4 @@
-/*
+	/*
  * main.c - SkateSense: skateboard trick data collection for Edge Impulse.
  *
  * Wiring of the modules (task parameters in components/app_common/include/tasks_common.h):

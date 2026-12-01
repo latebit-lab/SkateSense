@@ -1,15 +1,288 @@
+<div align="center">
+
 # SkateSense
 
-Skateboard data-collection device: an ESP32 + MPU6050 on the board records
-2.5 s IMU windows around each trick, and you label them from your phone at
-the skatepark. The result is a dataset for training a trick classifier in
-[Edge Impulse](https://edgeimpulse.com).
+**An open-source IMU data logger for skateboard trick recognition.**
 
-- Plain C, ESP-IDF **v6.1** + FreeRTOS, target **ESP32 (ESP32-WROVER, 4 MB flash, 4 MB PSRAM)**
-- MPU6050 at 200 Hz (DLPF 98 Hz, +-2000 dps, +-16 g), read from its FIFO on data-ready interrupts
-- Phone web app (offline, embedded in the firmware) over a WebSocket: live chart, labelling, dataset, settings
-- Dataset on LittleFS (`/data/dataset.bin`, binary records with CRC32), written with fsync before a label is acknowledged, so a slam that resets the board loses nothing
-- Export as one JSON file, then convert it to Edge Impulse CSVs with `tools/export_to_edge_impulse.py`
+Stick an ESP32 and an MPU6050 under your deck, label tricks from your phone at the
+skatepark, and export a clean dataset for training a trick classifier.
+
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
+[![ESP-IDF v6.1](https://img.shields.io/badge/ESP--IDF-v6.1-red.svg)](https://docs.espressif.com/projects/esp-idf/)
+[![Target: ESP32](https://img.shields.io/badge/target-ESP32--WROVER-green.svg)](#hardware)
+[![Edge Impulse](https://img.shields.io/badge/export-Edge%20Impulse-6f42c1.svg)](#exporting-to-edge-impulse)
+
+</div>
+
+---
+
+## Table of contents
+
+- [Overview](#overview)
+- [Features](#features)
+- [Hardware](#hardware)
+- [Getting started](#getting-started)
+- [Usage](#usage)
+- [Exporting to Edge Impulse](#exporting-to-edge-impulse)
+- [Architecture](#architecture)
+- [Storage format](#storage-format)
+- [WebSocket protocol](#websocket-protocol)
+- [Project structure](#project-structure)
+- [Contributing](#contributing)
+- [License](#license)
+
+## Overview
+
+SkateSense records a 2.5 s window of accelerometer and gyroscope data around every
+trick. The device detects the pop on its own, you tap a label (*clean / sketchy / fail /
+bail*) on your phone, and the sample is saved to flash. After a session you export the
+whole dataset as one JSON file and convert it to CSVs ready for
+[Edge Impulse](https://edgeimpulse.com) or your own training pipeline.
+
+Everything runs on the board: the firmware hosts an offline web app over Wi-Fi, so
+all you need at the skatepark is a phone hotspot and a USB power bank.
+
+## Features
+
+- **200 Hz, 6-axis IMU capture:** MPU6050 at ±16 g / ±2000 dps (DLPF 98 Hz), read from its
+  FIFO on data-ready interrupts.
+- **Automatic trigger:** gyro or acceleration threshold with a minimum duration and a
+  refractory period. Each capture holds 1.0 s before and 1.5 s after the trigger (500 samples).
+- **Phone web app:** live chart, 3D board view, capture preview with trimming,
+  labelling, dataset browser and settings. Served by the device, works offline.
+- **Slam-proof storage:** binary records with CRC32 on LittleFS, fsynced before a label is
+  acknowledged, so a crash that resets the board loses nothing.
+- **Configurable labels:** trick, landing quality and obstacle lists, editable at runtime,
+  plus rider name and stance (regular / goofy) for every sample.
+- **Calibration:** gyro and accelerometer offsets and the mounting orientation are stored
+  in NVS.
+- **Export:** one JSON file, plus a converter script that writes Edge Impulse CSVs. It can
+  filter by quality, obstacle and stance, and mirror goofy samples into regular ones.
+- **OTA updates** and Wi-Fi setup from the browser, with mDNS (`skatesense.local`).
+
+## Hardware
+
+| Part | Notes |
+|---|---|
+| ESP32-WROVER module or dev board | 4 MB flash, 4 MB PSRAM (PSRAM is required) |
+| MPU6050 breakout (GY-521) | 4.7 kΩ I²C pull-ups are already on the board |
+| USB power bank | Small enough to mount on the deck |
+| Mounting | Rigid, e.g. under the deck between the trucks or on a baseplate |
+
+### Wiring
+
+| GY-521 | ESP32 | Kconfig option |
+|---|---|---|
+| VCC | 3V3 | |
+| GND | GND | |
+| SDA | GPIO 26 | `IMU_I2C_SDA_GPIO` |
+| SCL | GPIO 27 | `IMU_I2C_SCL_GPIO` |
+| INT | GPIO 14 | `IMU_INT_GPIO` (`-1` = not wired, the FIFO is then polled every 50 ms) |
+| AD0 | GND → address `0x68` | 3V3 → `0x69`, set `IMU_I2C_ADDRESS` |
+| XDA, XCL | not connected | |
+
+Change the pins with `idf.py menuconfig` → *SkateSense IMU (MPU6050)*.
+
+> [!WARNING]
+> - Do not use GPIO 6–11 (SPI flash) or GPIO 16/17 (PSRAM on WROVER).
+> - GPIO 34–39 are input-only: fine for INT, not for SDA/SCL.
+> - Avoid the strapping pins 0, 2, 5, 12 and 15 for SDA/SCL. The breakout's pull-ups would
+>   change the boot mode. GPIO 12 high at reset selects a 1.8 V flash supply, and the
+>   WROVER (3.3 V flash) then fails to boot.
+
+Always mount the sensor in the same orientation, and recalibrate after remounting.
+
+## Getting started
+
+### Prerequisites
+
+- [ESP-IDF **v6.1**](https://docs.espressif.com/projects/esp-idf/en/latest/esp32/get-started/)
+- Python 3 (for the export tool, standard library only)
+
+### Build and flash
+
+```bash
+git clone https://github.com/latebit-lab/SkateSense.git
+cd SkateSense
+. $HOME/esp/esp-idf/export.sh
+idf.py build
+idf.py -p /dev/ttyUSB0 flash monitor
+```
+
+The first build downloads `espressif/mdns`, `espressif/cjson` and `joltwallet/littlefs`.
+Their versions are pinned in `dependencies.lock`, so avoid running
+`idf.py update-dependencies` without a reason. The boot log shows free internal RAM and
+PSRAM, the dataset index and, once connected, the IP address.
+
+### Flash layout (4 MB)
+
+| Partition | Offset | Size | Contents |
+|---|---|---|---|
+| `nvs` | `0x9000` | 20 KB | Wi-Fi credentials, calibration, thresholds, label lists, next sample id |
+| `otadata` | `0xe000` | 8 KB | |
+| `ota_0` / `ota_1` | `0x10000` / `0x140000` | 1.19 MB each | Application (~984 KB, 19 % headroom) |
+| `storage` (LittleFS) | `0x270000` | 1.56 MB | Dataset: ~6.1 KB per sample → **~250 samples** |
+
+The dataset never goes to NVS. For more samples per session, drop OTA (one 1.19 MB factory
+slot gives room for about 190 more samples) or use an 8/16 MB module.
+
+### First-time Wi-Fi setup
+
+1. Power the board and connect your phone to the Wi-Fi network **SkateSense-Setup**
+   (password `skate1234`).
+2. Open **http://192.168.111.1** → *Settings* → *Wi-Fi (phone hotspot)*.
+3. Enter your phone hotspot's name and password, tap **Save**, then **Restart to connect**.
+
+> [!NOTE]
+> On an iPhone, enable *Maximize Compatibility* in the hotspot settings: the ESP32 only
+> supports 2.4 GHz.
+
+## Usage
+
+### Recording a session
+
+1. Turn on the phone hotspot and power the board. It joins the hotspot.
+2. Open **http://skatesense.local**. If your phone does not resolve `.local` names, use the
+   IP from the hotspot's connected-devices list. The `SkateSense-Setup` access point
+   (192.168.111.1) also stays available as a fallback.
+3. *Record* → *IMU calibration* → **Calibrate**, with the board flat on the ground, wheels
+   down and not moving.
+4. Enter the rider name and set **Regular / Goofy** (remembered per rider). Pick the
+   obstacle and the trick, then tap **Start session**. The banner turns green: **ARMED**.
+5. Do the trick. When the trigger fires, the board keeps recording for 1.5 s. The banner then
+   turns yellow (**CAPTURED**), the phone vibrates, and the label panel shows a preview of
+   the window (the dashed line marks the trigger).
+6. Walk back and tap **Clean / Sketchy / Fail / Bail**. The label uses the trick that is
+   selected *at that moment*, so you can still fix the dropdown first. **Skip** discards
+   the capture, **Undo last** removes the last saved sample.
+
+While a capture is waiting for a label, no new captures are taken. Unlabelled captures are
+skipped automatically after 60 s (`RECORDER_AUTO_SKIP_S`, `0` = never). If the phone loses
+Wi-Fi, the page reconnects by itself and shows the pending capture again.
+
+> [!TIP]
+> Record plenty of **`no_trick`** samples too: hard pushes, kicking the board, stepping off,
+> foot-braking. That class teaches the model not to call every jolt a trick.
+
+### Phone and desktop layouts
+
+The web app picks its layout from the window width. Phones get a single column with large
+touch buttons. On a desktop or tablet (≥ 1000 px), the tabs move into the top bar and
+the cards are laid out side by side. Keyboard shortcuts on the *Record* tab:
+
+| Key | Action |
+|---|---|
+| `1`–`4` | Quality buttons (in list order) |
+| `S` | Skip |
+| `U` | Undo last |
+
+### 3D board view
+
+The *3D board* card on the *Record* tab draws the board from IMU data: live (orientation from
+gyro and gravity, 25 Hz) and, while a capture is waiting for a label, as a looping replay at
+0.25×, 0.5× or 1× (a yellow mark shows the trigger). Rendering happens in the browser on a
+plain canvas; the ESP32 only serves `board3d.js` (~15 KB of flash).
+
+There is no magnetometer, so the heading drifts. **Reset** (or double-click) turns the nose
+back to the right, and dragging orbits the view. For correct motion, calibrate first and
+choose the sensor axis that points to the nose in *Record → IMU calibration*.
+
+### Labels
+
+*Dataset → Labels* edits three lists at runtime (stored in NVS):
+
+- **Tricks** are the classifier classes. Riding variants go into the name, e.g.
+  `fakie_kickflip`. Stance (regular / goofy) is not a label but a switch in the session card.
+- **Landing qualities** map to the quality buttons and keys `1`–`4`.
+- **Obstacles** start with `flat`. Add your own (`pyramid`, `quarter`, `curb`, …).
+
+Drag a tile to reorder (on a phone, press and hold first). Names use `[a-z0-9_]` and are at
+most 23 characters long. The defaults come from `RECORDER_DEFAULT_TRICKS`, `_QUALITIES` and
+`_OBSTACLES` in menuconfig. Removing a label never changes samples already recorded with it.
+
+### Trigger thresholds
+
+| Parameter | Default |
+|---|---|
+| Gyro magnitude | > 500 dps |
+| Acceleration deviation (\|\|acc\| − 1 g\|) | > 4.0 g |
+| Minimum duration | 20 ms (4 consecutive samples) |
+| Refractory period | 1.5 s |
+
+The minimum duration filters out short vibration spikes from rough ground, while pops and
+flips stay above the threshold much longer. The capture window is aligned to the start of
+the motion. Tune the thresholds in *Record → Trigger thresholds* (saved in NVS). If riding
+or handling the board starts captures, raise them. If small ollies are missed, lower the
+gyro threshold first.
+
+## Exporting to Edge Impulse
+
+### 1. Export the dataset
+
+*Dataset* → **Export dataset (JSON)** downloads `skatesense-dataset.json`:
+
+```json
+{
+  "version": 1, "fw": "0.3.0", "sample_rate_hz": 200,
+  "axes": ["accX", "accY", "accZ", "gyrX", "gyrY", "gyrZ"],
+  "acc_scale_to_ms2": 0.00478840332031, "gyro_scale_to_dps": 0.0609756097561,
+  "acc_range_g": 16, "gyro_range_dps": 2000,
+  "window": { "pre_samples": 200, "post_samples": 300 },
+  "calibration": { "offsets_applied": true, "valid": true, "mount": "+Z", "...": "..." },
+  "labels": { "trick": ["..."], "quality": ["..."], "obstacle": ["..."] },
+  "samples": [{
+    "id": 12, "trick": "kickflip", "quality": "clean", "rider": "Ann",
+    "stance": "regular", "obstacle": "flat",
+    "t_unix_ms": 1732380000000, "trigger_index": 200, "uptime_ms": 123456,
+    "peak_gyro_dps": 812.3, "peak_acc_g": 5.12, "trigger": "gyro", "n": 500,
+    "data": [[0, 0, 0, 0, 0, 0], "... 500 rows of raw int16 ..."]
+  }]
+}
+```
+
+`data` holds raw int16 sensor units with the calibration offsets already subtracted.
+Multiply by the scale factors to get m/s² and °/s. `t_unix_ms` comes from the phone's clock
+at session start.
+
+### 2. Convert to CSV
+
+```bash
+python3 tools/export_to_edge_impulse.py skatesense-dataset.json --out ei_csv
+
+# include failed landings too, e.g. for a "landed?" model
+python3 tools/export_to_edge_impulse.py skatesense-dataset.json \
+    --qualities clean,sketchy,fail,bail --out ei_all
+```
+
+| Option | Effect |
+|---|---|
+| `--qualities` | Qualities to export (default `clean,sketchy`) |
+| `--obstacles flat` | Filter by obstacle (older samples without one count as `flat`) |
+| `--stances goofy` | Export one stance only (samples without one count as `regular`) |
+| `--stance-label` | Use `kickflip_goofy` / `kickflip_regular` as classes |
+| `--mirror-goofy --nose-axis x\|y\|z` | Mirror goofy samples into regular ones (needs a calibrated device) |
+
+The script writes `ei_csv/<trick>.<id>.csv` (`timestamp` in ms, `accX..accZ` in m/s²,
+`gyrX..gyrZ` in °/s), a `samples.csv` metadata table and an `info.labels` uploader manifest
+with quality and rider as metadata.
+
+### 3. Upload
+
+With the [Edge Impulse CLI](https://docs.edgeimpulse.com/docs/tools/edge-impulse-cli)
+(`npm install -g edge-impulse-cli`):
+
+```bash
+edge-impulse-uploader --category split ei_csv/*.csv     # label = file name prefix
+edge-impulse-uploader --info-file ei_csv/info.labels    # keeps quality/rider as metadata
+```
+
+Or in Studio: *Data acquisition → Upload data*, select the CSVs, *Label: infer from
+filename*, *Automatically split between training and testing*. The first CSV upload may ask
+you to configure the CSV Wizard: timestamp column `timestamp` (milliseconds), value columns
+`accX` … `gyrZ`, one sample per file.
+
+**Suggested impulse:** a 2500 ms window (or ~1500 ms with a stride, to stay centred on the
+trigger at 1.0 s), 200 Hz, *Spectral analysis* or raw data, and a classification block.
 
 ## Architecture
 
@@ -24,7 +297,7 @@ the skatepark. The result is a dataset for training a trick classifier in
                   ├──(capture queue: capture_t*)──────────► recorder_task (prio 6)
                   │                                          │ owns the dataset + label catalog
                   │                                          │ IDLE → ARMED → PENDING_LABEL → ARMED
-                  │                                          │ /data/dataset.bin (LittleFS) + PSRAM index  
+                  │                                          │ /data/dataset.bin (LittleFS) + PSRAM index
                   │                                          │ NVS: id counter (via flash_storage)
                   │                     (cmd queue) ────────►│
                   │                          ▲               │(events: state / capture / dataset / labels)
@@ -38,247 +311,87 @@ the skatepark. The result is a dataset for training a trick classifier in
                                commands → recorder_post(), reads → thread-safe recorder API
                                /api/export, /api/OTA/*, /api/config/network, /api/system/restart
                                              ▲
-                               wifi_app (APSTA, from voice-assistant, unchanged STA logic)
+                                   wifi_app (AP + STA)
                                              ▲
                                         phone browser
 ```
 
-All task stack sizes, priorities and core affinities are in
+All task stack sizes, priorities and core affinities live in
 [`components/app_common/include/tasks_common.h`](components/app_common/include/tasks_common.h).
 
-| Component | What it does |
-|---|---|
-| `components/imu` | MPU6050 driver (`driver/i2c_master.h`), `imu_task`, ring buffer, trigger, captures, calibration. Owns thresholds + calibration (NVS). |
-| `components/recorder` | `recorder_task`, state machine, label catalog (`labels.c`), LittleFS JSONL store (`dataset_store.c`), PSRAM index. |
-| `components/server` | Reused from voice-assistant: Wi-Fi (`wifi_app.c`) + HTTP server (`http_server.c`, OTA, Wi-Fi config). New: `skate_api.c` (WebSocket API, broadcaster, export, restart) and the web app in `webpage/`. |
-| `components/flash_storage` | Reused as-is: NVS init + blob save/load. |
-| `components/app_common` | `tasks_common.h` (task parameters, queue depths). |
-| `main` | Wiring: queues, init/start order, mDNS (`skatesense.local`). |
+## Storage format
 
-## Hardware
-
-### MPU6050 wiring (GY-521 breakout)
-
-| GY-521 | ESP32-WROVER | Kconfig |
-|---|---|---|
-| VCC | 3V3 | |
-| GND | GND | |
-| SDA | GPIO 14 | `IMU_I2C_SDA_GPIO` |
-| SCL | GPIO 25 | `IMU_I2C_SCL_GPIO` |
-| INT | GPIO 4 | `IMU_INT_GPIO` (-1 = not wired, the FIFO is then polled every 50 ms) |
-| AD0 | GND → address 0x68 (3V3 → 0x69, set `IMU_I2C_ADDRESS`) | |
-| XDA, XCL | not connected | |
-
-Change pins with `idf.py menuconfig` → *SkateSense IMU (MPU6050)*.
-**Do not use GPIO 6-11** (SPI flash) or **GPIO 16/17** (PSRAM on WROVER); GPIO 34-39 are
-input-only (fine for INT, not for SDA/SCL). The breakout already has 4.7 k pull-ups.
-
-Also avoid the strapping pins 0, 2, 5, 12 and 15 for SDA/SCL: the breakout's
-pull-ups would change the boot mode. GPIO12 in particular selects a 1.8 V flash
-supply when high at reset, and the WROVER (3.3 V flash) then fails to boot.
-
-Mount the sensor rigidly (e.g. under the deck between the trucks, or on the
-truck baseplate) and always in the same orientation; recalibrate after
-remounting. Power the ESP32 from a small USB power bank.
-
-## Build and flash
-
-```bash
-. ~/esp/esp-idf/export.sh                      # same IDF v6.1 install + Python env Eclipse uses for build/
-cd ~/eclipse-workspace/skate-sense
-idf.py build
-idf.py -p /dev/ttyUSB0 flash monitor            # WROVER dev boards: CP210x/CH340 → /dev/ttyUSB*
-```
-
-The first build downloads `espressif/mdns`, `espressif/cjson` and
-`joltwallet/littlefs` (versions pinned in `dependencies.lock`; do not run
-`idf.py update-dependencies` casually). The boot log shows free internal RAM
-and PSRAM, the dataset index and, once connected, the IP address.
-
-### Flash layout (4 MB)
-
-| Partition | Offset | Size | |
-|---|---|---|---|
-| nvs | 0x9000 | 20 KB | Wi-Fi credentials, IMU calibration + mount orientation, thresholds, label lists, next sample id |
-| otadata | 0xe000 | 8 KB | |
-| ota_0 / ota_1 | 0x10000 / 0x140000 | 1.19 MB each | app is ~984 KB (19 % headroom) |
-| storage (LittleFS) | 0x270000 | 1.56 MB | dataset: ~6.1 KB per sample → **~250 samples**, then export + *Clear all* |
-
-The dataset never goes to NVS. If you need more samples per session, drop OTA
-(one 1.19 MB factory slot → about 190 more samples) or use a 8/16 MB module.
-
-## At the skatepark
-
-### One-time Wi-Fi setup (at home)
-
-1. Power the board. Connect the phone to Wi-Fi **SkateSense-Setup** (password `skate1234`).
-2. Open **http://192.168.111.1** → *Settings* → *Wi-Fi (phone hotspot)*.
-3. Enter your phone's hotspot name and password → **Save** → **Restart to connect**.
-   (iPhone: enable *Maximize Compatibility*, the ESP32 only does 2.4 GHz.)
-
-### Session
-
-1. Turn on the phone hotspot, power the board. It joins the hotspot (the IP is in the serial log).
-2. Open **http://skatesense.local**. If your phone does not resolve `.local`, use the IP from
-   the hotspot's connected-devices list. The SoftAP `SkateSense-Setup` / 192.168.111.1
-   also keeps working as a fallback.
-3. *Record* → *IMU calibration* → **Calibrate** with the board flat on the ground, wheels down, not moving.
-4. *Record*: enter the rider name, set **Regular / Goofy** with the switch below it (remembered per rider), pick the obstacle and the trick, **Start session**. The banner turns green: **ARMED**.
-5. Do the trick. When the trigger fires, the board keeps recording for 1.5 s, then the banner turns
-   yellow (**CAPTURED**), the phone vibrates, and the label panel shows a preview of the window
-   (dashed line = trigger).
-6. Walk back at your own pace and tap **Clean / Sketchy / Fail / Bail**. The label uses the trick
-   that is selected *at that moment*, so you can still correct the dropdown. **Skip** discards
-   the capture, **Undo last** removes the last saved sample.
-   - While a capture waits for a label, no new captures are taken (ARMED only).
-   - Unlabelled captures are auto-skipped after 60 s (`RECORDER_AUTO_SKIP_S`, 0 = never).
-   - If the phone loses Wi-Fi, the page reconnects by itself and shows the pending capture again.
-7. Record plenty of **no_trick** samples too: hard pushes, kicking the board, stepping off,
-   foot-braking. That class teaches the model not to call every jolt a trick.
-
-### Phone and PC layouts
-
-The same page has two layouts, chosen by the browser window width. Phones
-get one column with big touch buttons (trigger thresholds and IMU calibration
-at the end of Record). On a PC or tablet (window >= 1000 px wide) the tabs move
-into the top bar, Record shows the label panel, session and tuning cards next
-to the 3D view and a larger live chart, Dataset puts the storage summary and
-the three label lists above a full-width sample table (with peak gyro/acc
-columns), and Settings shows the device info next to Wi-Fi and firmware update. With a keyboard, on the Record tab:
-**1-4** = quality buttons (in list order), **S** = skip, **U** = undo last.
-
-### 3D board view
-
-The *3D board* card on the Record tab draws the board from the IMU data: live
-(orientation from gyro + gravity, 25 Hz) and, while a capture waits for a
-label, a looping replay of it (100 Hz, 0.5x / 0.25x / 1x, yellow mark =
-trigger). It is drawn by the browser on a plain canvas; the ESP32 only serves
-`board3d.js` (~15 KB of flash). There is no compass, so the heading drifts:
-**Reset** (or double click) turns the nose back to the right; drag to orbit.
-For correct motion, calibrate first (up axis) and pick the sensor axis that
-points to the nose in *Record → IMU calibration*. **Hide** stops drawing.
-
-### Labels
-
-*Dataset → Labels* edits three lists at runtime (stored in NVS):
-
-- **tricks**, the Edge Impulse classes. Riding variants go into the name, e.g. `fakie_kickflip`
-  (the rider's stance, regular/goofy, is not a label list but the switch in the Session card);
-- **landing qualities** (quality buttons, keys 1-4);
-- **obstacles**: only `flat` at first; add your own (`pyramid`, `quarter`, `curb`, ...).
-  The obstacle is chosen in the Session card and stored with every sample.
-
-The labels are tiles: **drag a tile to change the order** (on a phone, hold a
-tile briefly, then drag). The order is used by the trick dropdown and the
-quality buttons. The initial lists come from `RECORDER_DEFAULT_TRICKS` /
-`_QUALITIES` / `_OBSTACLES` in menuconfig. Names are `[a-z0-9_]`, max 23
-characters. Removing a label never changes samples already recorded with it.
-
-### Trigger thresholds
-
-Defaults: |gyro| > **500 dps** or | |acc| - 1 g | > **4.0 g**, held for at
-least **20 ms** (4 consecutive samples), 1.5 s refractory. The minimum duration
-filters out short vibration spikes from riding on rough ground, while pops and
-flips stay above the threshold much longer. The capture window is aligned to
-the start of the motion. Adjust all three in *Record → Trigger thresholds* (saved in NVS): if
-riding or handling the board starts captures, raise them; if small ollies
-are missed, lower the gyro threshold first.
-
-## Export → Edge Impulse
-
-1. *Dataset* → **Export dataset (JSON)** downloads `skatesense-dataset.json`:
-
-   ```json
-   { "version": 1, "fw": "0.1.0", "sample_rate_hz": 200,
-     "axes": ["accX","accY","accZ","gyrX","gyrY","gyrZ"],
-     "acc_scale_to_ms2": 0.00478840332031, "gyro_scale_to_dps": 0.0609756097561,
-     "acc_range_g": 16, "gyro_range_dps": 2000,
-     "window": {"pre_samples": 200, "post_samples": 300},
-     "calibration": {"offsets_applied": true, "valid": true, "mount": "+Z", ...},
-     "labels": {"trick": [...], "quality": [...]},
-     "samples": [ { "id": 12, "trick": "kickflip", "quality": "clean", "rider": "Ann", "stance": "regular", "obstacle": "flat",
-                    "t_unix_ms": 1732380000000, "trigger_index": 200, "uptime_ms": 123456,
-                    "peak_gyro_dps": 812.3, "peak_acc_g": 5.12, "trigger": "gyro", "n": 500,
-                    "data": [[ax,ay,az,gx,gy,gz], ...500 rows of raw int16...] } ] }
-   ```
-
-   `data` holds raw int16 sensor units with the calibration offsets already subtracted;
-   multiply by the scale factors to get m/s² and deg/s. `t_unix_ms` comes from the phone's
-   clock at session start.
-
-2. Convert (Python 3, standard library only):
-
-   ```bash
-   python3 tools/export_to_edge_impulse.py skatesense-dataset.json --out ei_csv
-   # default --qualities clean,sketchy ; add fail,bail for a later "landed?" model:
-   python3 tools/export_to_edge_impulse.py skatesense-dataset.json --qualities clean,sketchy,fail,bail --out ei_all
-   ```
-
-   Filter by obstacle with `--obstacles flat` (samples recorded before obstacles existed count as `flat`).
-   Stance (samples without it count as `regular`): by default the label is just the trick and the stance
-   is metadata; `--stance-label` makes `kickflip_goofy` / `kickflip_regular` classes; `--mirror-goofy`
-   mirrors goofy samples into regular ones so both stances train one class (needs a calibrated device and
-   `--nose-axis x|y|z`, the sensor axis along the board); `--stances goofy` exports one stance only.
-   This writes `ei_csv/<trick>.<id>.csv` (`timestamp` in ms, `accX..accZ` in m/s², `gyrX..gyrZ` in dps),
-   plus `samples.csv` (metadata table) and `info.labels` (uploader manifest with quality/rider as metadata).
-
-3. Upload:
-   - **CLI** (`npm install -g edge-impulse-cli`):
-     ```bash
-     edge-impulse-uploader --category split ei_csv/*.csv          # label = file name prefix
-     # or, keeping quality/rider as sample metadata:
-     edge-impulse-uploader --info-file ei_csv/info.labels
-     ```
-   - **Studio**: *Data acquisition → Upload data*, select the CSV files, *Label: infer from filename*,
-     *Automatically split between training and testing*.
-   The first CSV upload may ask you to configure the **CSV Wizard**: timestamp column `timestamp`
-   (milliseconds), value columns `accX…gyrZ`, one sample per file.
-
-4. Impulse suggestion: window 2500 ms (or ~1500 ms with a stride, to stay
-   centred on the trigger at 1.0 s), 200 Hz, *Spectral analysis* or raw data, classification block.
-
-## Development without hardware
-
-`tools/mock_device.py` serves the web app and fakes the device's WebSocket
-protocol (synthetic live data, a fake trick every 6 s while ARMED):
-
-```bash
-pip install "websockets>=10,<14"
-python3 tools/mock_device.py --port 8080 --pending    # http://localhost:8080/
-```
-
-## Storage details
-
-`/data/dataset.bin`: an append-only sequence of binary records (format in
+`/data/dataset.bin` is an append-only sequence of binary records (format in
 [`components/recorder/dataset_store.h`](components/recorder/dataset_store.h)):
 
 ```
 header 20 B   magic "SSK1", type (1 = sample, 2 = tombstone), version, meta_len, id, data_len, CRC32
-meta          {"id":12,"trick":"kickflip","quality":"clean","rider":"Ann","stance":"regular","obstacle":"flat","t_unix_ms":...,
-               "trigger_index":200,"uptime_ms":...,"peak_gyro_dps":812.3,"peak_acc_g":5.12,"trigger":"gyro","n":500}
+meta          {"id":12,"trick":"kickflip","quality":"clean","rider":"Ann","stance":"regular","obstacle":"flat",
+               "t_unix_ms":...,"trigger_index":200,"uptime_ms":...,"peak_gyro_dps":812.3,"peak_acc_g":5.12,
+               "trigger":"gyro","n":500}
 data          500 x 6 int16 little-endian (ax ay az gx gy gz) = 6000 B
 ```
 
-One sample is ~6.05 KB (the JSON-array form would be ~20 KB; flash is the scarce resource).
+One sample takes ~6.05 KB (a JSON array would take ~20 KB, and flash is the scarce resource).
 The export turns the records back into the JSON document above.
 
+<details>
+<summary>Deletion, recovery and sample ids</summary>
+
 - **Undo** of the last sample truncates the file (that record is always at the end).
-- **Delete** of any other sample appends a tombstone record; dead records are removed
-  on the next boot or with *Dataset → Compact storage*, provided there is room for the copy
-  (otherwise export + *Clear all*).
-- At boot every record is verified (CRC32). A damaged record is skipped, the scan resynchronises on
-  the next valid record after corrupt bytes, and a torn tail (power lost mid-write) is cut off.
-- Sample ids are not reused while the dataset exists (counter in NVS, cross-checked against the file
-  at boot). **Clear all resets the counter to 1**, so the next export again produces `ollie.1.csv`, ...:
-  upload each export to Edge Impulse separately (or rename/prefix the files) so names do not collide.
-- Firmware 0.1.0 stored base64 text in `/data/dataset.jsonl`. It is converted automatically at the
-  first boot of a newer firmware (the old file is deleted only after a complete conversion; if the
-  partition is too full for the copy, recording stays disabled and the old file is kept).
+- **Delete** of any other sample appends a tombstone. Dead records are removed at the next
+  boot or with *Dataset → Compact storage*, if there is room for the copy (otherwise export
+  and *Clear all*).
+- At boot every record is verified with CRC32. A damaged record is skipped, the scan
+  resynchronises on the next valid record, and a torn tail (power lost mid-write) is cut off.
+- Sample ids are never reused while the dataset exists (the counter in NVS is cross-checked
+  against the file at boot). **Clear all resets the counter to 1**, so the next export again
+  produces `ollie.1.csv`, …: upload each export to Edge Impulse separately, or rename the
+  files, so that names do not collide.
+- Firmware 0.1.0 stored base64 text in `/data/dataset.jsonl`. Newer firmware converts it
+  automatically at the first boot. The old file is deleted only after a complete conversion.
+  If the partition is too full for the copy, recording stays disabled and the old file is kept.
+
+</details>
 
 ## WebSocket protocol
 
-See [`components/server/skate_api.h`](components/server/skate_api.h). Browser → device:
-`{"cmd":"session_start","rider":"Ann","stance":"regular","trick":"ollie","obstacle":"flat","unix_ms":...}`, `label {quality}`, `skip`,
-`undo`, `delete {id}`, `select_trick`, `set_thresholds`, `calibrate`, `label_add/remove/reorder/reset`, …
-Device → browser: `hello`, `state` (every change + 2 s heartbeat), `live`, `capture`, `samples`,
-`info`, `labels`, `error`.
+The web app talks to the device over a single WebSocket at `/ws`. See
+[`components/server/skate_api.h`](components/server/skate_api.h) for the full list.
+
+| Direction | Messages |
+|---|---|
+| Browser → device | `session_start {rider, stance, trick, obstacle, unix_ms}`, `label {quality}`, `skip`, `undo`, `delete {id}`, `select_trick`, `set_thresholds`, `calibrate`, `label_add` / `label_remove` / `label_reorder` / `label_reset`, … |
+| Device → browser | `hello`, `state` (on every change + 2 s heartbeat), `live`, `capture`, `samples`, `info`, `labels`, `error` |
+
+## Project structure
+
+```
+├── main/                     Wiring: queues, init/start order, mDNS
+├── components/
+│   ├── imu/                  MPU6050 driver, imu_task, ring buffer, trigger, captures, calibration
+│   ├── recorder/             recorder_task, state machine, label catalog, LittleFS store, PSRAM index
+│   ├── server/               Wi-Fi, HTTP server, OTA, WebSocket API, export
+│   │   └── webpage/          The phone web app (HTML/JS/CSS embedded in the firmware)
+│   ├── flash_storage/        NVS init + blob save/load
+│   └── app_common/           Task parameters and queue depths
+├── tools/
+│   └── export_to_edge_impulse.py
+└── partitions.csv
+```
+
+## Contributing
+
+Contributions are welcome! Bug reports, new trick datasets, firmware improvements and
+model experiments are all useful.
+
+1. Fork the repository and create a branch from `master`.
+2. Keep changes focused, and follow the existing code style (`.clang-format` is in the repo root).
+3. Make sure `idf.py build` passes, and test on hardware where you can.
+4. Open a pull request describing what you changed and why.
+
+For larger changes, please open an issue first to discuss the idea.
+
+## License
+
+SkateSense is licensed under the [Apache License 2.0](LICENSE).
