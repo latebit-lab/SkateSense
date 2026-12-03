@@ -1,7 +1,13 @@
 menu "SkateSense IMU (MPU6050)"
 
     comment "Classic ESP32 / WROVER: do NOT use GPIO6-11 (SPI flash) or GPIO16-17 (PSRAM)."
+        depends on IDF_TARGET_ESP32
     comment "Avoid strapping pins 0, 2, 5, 12, 15 for SDA/SCL (breakout pull-ups change the boot mode)."
+        depends on IDF_TARGET_ESP32
+    comment "ESP32-C3 board with on-board MPU6050: SDA GPIO2, SCL GPIO3, INT GPIO4."
+        depends on IDF_TARGET_ESP32C3
+    comment "ESP32-C3: do NOT use GPIO12-17 (SPI flash) or GPIO20-21 (UART0 console)."
+        depends on IDF_TARGET_ESP32C3
 
     config IMU_I2C_PORT
         int "I2C port number"
@@ -11,27 +17,32 @@ menu "SkateSense IMU (MPU6050)"
     config IMU_I2C_SDA_GPIO
         int "MPU6050 SDA GPIO"
         range 0 39
+        default 2 if IDF_TARGET_ESP32C3
         default 26
         help
-            GPIO connected to the MPU6050 SDA pin. GPIO34-39 are
-            input-only and cannot be used for SDA/SCL.
+            GPIO connected to the MPU6050 SDA pin. Classic ESP32: GPIO34-39
+            are input-only and cannot be used for SDA/SCL. ESP32-C3 board:
+            GPIO2 (a strapping pin that must be high at reset - the SDA
+            pull-up keeps it there).
 
     config IMU_I2C_SCL_GPIO
         int "MPU6050 SCL GPIO"
         range 0 39
+        default 3 if IDF_TARGET_ESP32C3
         default 27
         help
-            GPIO connected to the MPU6050 SCL pin. Do not use GPIO12: it is
+            GPIO connected to the MPU6050 SCL pin. Classic ESP32: do not use GPIO12: it is
             the flash-voltage strapping pin, and the breakout's pull-up would
             select 1.8 V at reset, so the WROVER (3.3 V flash) fails to boot.
 
     config IMU_INT_GPIO
         int "MPU6050 INT (data-ready) GPIO"
         range -1 39
+        default 4 if IDF_TARGET_ESP32C3
         default 14
         help
             GPIO connected to the MPU6050 INT pin (data-ready pulse, active
-            high). GPIO14 toggles briefly at boot, which is harmless here.
+            high). Classic ESP32: GPIO14 toggles briefly at boot, which is harmless here.
             Set -1 if INT is not wired: the IMU task then drains the MPU
             FIFO on a timer (IMU_POLL_MS) instead, with no sample loss but
             higher latency for the live chart.

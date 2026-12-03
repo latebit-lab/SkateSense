@@ -26,6 +26,7 @@
 
 #include "mpu6050.h"
 #include "nvs_utils.h"
+#include "mem_common.h"
 #include "tasks_common.h"
 
 static const char TAG[] = "imu";
@@ -221,7 +222,7 @@ static void calib_add(const imu_sample_t *raw)
 
 static void emit_capture(void)
 {
-	capture_t *cap = heap_caps_malloc(sizeof(capture_t), MALLOC_CAP_SPIRAM);
+	capture_t *cap = heap_caps_malloc(sizeof(capture_t), APP_BIG_BUF_CAPS);
 	if (cap == NULL)
 	{
 		ESP_LOGE(TAG, "Capture dropped: PSRAM allocation of %u bytes failed", (unsigned)sizeof(capture_t));

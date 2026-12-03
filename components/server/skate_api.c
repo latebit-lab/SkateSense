@@ -27,6 +27,7 @@
 #include "imu.h"
 #include "labels.h"
 #include "recorder.h"
+#include "mem_common.h"
 #include "tasks_common.h"
 #include "wifi_app.h"
 
@@ -64,7 +65,7 @@ typedef struct {
 
 static bool sb_init(sb_t *sb, size_t cap)
 {
-	sb->buf = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
+	sb->buf = heap_caps_malloc(cap, APP_BIG_BUF_CAPS);
 	sb->len = 0;
 	sb->cap = (sb->buf != NULL) ? cap : 0;
 	sb->oom = (sb->buf == NULL);
@@ -97,7 +98,7 @@ static bool sb_reserve(sb_t *sb, size_t extra)
 	{
 		cap *= 2;
 	}
-	char *p = heap_caps_realloc(sb->buf, cap, MALLOC_CAP_SPIRAM);
+	char *p = heap_caps_realloc(sb->buf, cap, APP_BIG_BUF_CAPS);
 	if (p == NULL)
 	{
 		sb->oom = true;
@@ -270,7 +271,7 @@ static void build_state(sb_t *sb)
 			  (unsigned)st.file_bytes, (unsigned)st.fs_total_bytes, (unsigned)st.fs_used_bytes);
 
 	sb_printf(sb, ",\"counts\":[");
-	recorder_count_t *counts = heap_caps_malloc(COUNTS_MAX_ROWS * sizeof(recorder_count_t), MALLOC_CAP_SPIRAM);
+	recorder_count_t *counts = heap_caps_malloc(COUNTS_MAX_ROWS * sizeof(recorder_count_t), APP_BIG_BUF_CAPS);
 	if (counts != NULL)
 	{
 		const size_t rows = recorder_get_counts(counts, COUNTS_MAX_ROWS);
@@ -305,7 +306,7 @@ static void append_sample_row(sb_t *sb, const imu_sample_t *s)
 /** @return false when nothing is pending. */
 static bool build_capture(sb_t *sb)
 {
-	imu_sample_t *pts = heap_caps_malloc(PREVIEW_MAX_POINTS * sizeof(imu_sample_t), MALLOC_CAP_SPIRAM);
+	imu_sample_t *pts = heap_caps_malloc(PREVIEW_MAX_POINTS * sizeof(imu_sample_t), APP_BIG_BUF_CAPS);
 	if (pts == NULL)
 	{
 		return false;
@@ -354,8 +355,8 @@ static bool build_sample_data(sb_t *sb, uint32_t id)
 	}
 
 	bool ok = false;
-	char *meta = heap_caps_malloc(REC_META_MAX + 1, MALLOC_CAP_SPIRAM);
-	uint8_t *raw = heap_caps_malloc(REC_DATA_MAX, MALLOC_CAP_SPIRAM);
+	char *meta = heap_caps_malloc(REC_META_MAX + 1, APP_BIG_BUF_CAPS);
+	uint8_t *raw = heap_caps_malloc(REC_DATA_MAX, APP_BIG_BUF_CAPS);
 	size_t bytes = 0;
 	if (meta != NULL && raw != NULL &&
 		recorder_read_record(found, meta, REC_META_MAX + 1, raw, REC_DATA_MAX, &bytes) == ESP_OK &&
@@ -663,7 +664,7 @@ static const char *parse_recorder_cmd(const char *name, const cJSON *msg, record
 			{
 				return "label_reorder needs names[]";
 			}
-			label_name_t *order = heap_caps_calloc((size_t)n, sizeof(label_name_t), MALLOC_CAP_SPIRAM);
+			label_name_t *order = heap_caps_calloc((size_t)n, sizeof(label_name_t), APP_BIG_BUF_CAPS);
 			if (order == NULL)
 			{
 				return "out of memory";
@@ -1048,9 +1049,9 @@ static esp_err_t export_handler(httpd_req_t *req)
 {
 	recorder_export_entry_t *entries = NULL;
 	size_t n = 0;
-	char *meta = heap_caps_malloc(REC_META_MAX + 1, MALLOC_CAP_SPIRAM);
-	uint8_t *raw = heap_caps_malloc(REC_DATA_MAX, MALLOC_CAP_SPIRAM);
-	char *chunk = heap_caps_malloc(EXPORT_CHUNK_SIZE, MALLOC_CAP_SPIRAM);
+	char *meta = heap_caps_malloc(REC_META_MAX + 1, APP_BIG_BUF_CAPS);
+	uint8_t *raw = heap_caps_malloc(REC_DATA_MAX, APP_BIG_BUF_CAPS);
+	char *chunk = heap_caps_malloc(EXPORT_CHUNK_SIZE, APP_BIG_BUF_CAPS);
 	if (meta == NULL || raw == NULL || chunk == NULL || recorder_export_snapshot(&entries, &n) != ESP_OK)
 	{
 		heap_caps_free(meta);

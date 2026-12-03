@@ -38,6 +38,7 @@
 #include "dataset_store.h"
 #include "nvs_utils.h"
 #include "sense_base64.h"
+#include "mem_common.h"
 #include "tasks_common.h"
 
 static const char TAG[] = "recorder";
@@ -185,7 +186,7 @@ static bool ensure_capacity_locked(void)
 	{
 		cap = CONFIG_RECORDER_MAX_SAMPLES;
 	}
-	rec_entry_t *p = heap_caps_realloc(s_entries, cap * sizeof(rec_entry_t), MALLOC_CAP_SPIRAM);
+	rec_entry_t *p = heap_caps_realloc(s_entries, cap * sizeof(rec_entry_t), APP_BIG_BUF_CAPS);
 	if (p == NULL)
 	{
 		return false;
@@ -553,7 +554,7 @@ static esp_err_t migrate_legacy(void)
 		ESP_LOGE(TAG, "Not enough free space to convert the dataset (%u KB free)", (unsigned)((total - used) / 1024));
 		return ESP_ERR_NO_MEM;
 	}
-	char *line = heap_caps_malloc(LEGACY_LINE_CAP, MALLOC_CAP_SPIRAM);
+	char *line = heap_caps_malloc(LEGACY_LINE_CAP, APP_BIG_BUF_CAPS);
 	if (err != ESP_OK || line == NULL)
 	{
 		heap_caps_free(line);
@@ -1108,9 +1109,9 @@ esp_err_t recorder_init(QueueHandle_t capture_q)
 	s_mutex = xSemaphoreCreateMutex();
 	s_cmd_q = xQueueCreate(RECORDER_CMD_QUEUE_LEN, sizeof(recorder_cmd_t));
 	s_qset = xQueueCreateSet(CAPTURE_QUEUE_LEN + RECORDER_CMD_QUEUE_LEN);
-	s_meta = heap_caps_malloc(META_CAP, MALLOC_CAP_SPIRAM);
-	s_data = heap_caps_malloc(REC_DATA_MAX, MALLOC_CAP_SPIRAM);
-	s_entries = heap_caps_malloc(INDEX_INITIAL_CAP * sizeof(rec_entry_t), MALLOC_CAP_SPIRAM);
+	s_meta = heap_caps_malloc(META_CAP, APP_BIG_BUF_CAPS);
+	s_data = heap_caps_malloc(REC_DATA_MAX, APP_BIG_BUF_CAPS);
+	s_entries = heap_caps_malloc(INDEX_INITIAL_CAP * sizeof(rec_entry_t), APP_BIG_BUF_CAPS);
 	s_cap = INDEX_INITIAL_CAP;
 	if (s_mutex == NULL || s_cmd_q == NULL || s_qset == NULL || s_meta == NULL || s_data == NULL || s_entries == NULL)
 	{
@@ -1245,7 +1246,7 @@ esp_err_t recorder_list_samples(recorder_sample_info_t **out, size_t *count)
 	recorder_sample_info_t *arr = NULL;
 	if (n > 0)
 	{
-		arr = heap_caps_malloc(n * sizeof(*arr), MALLOC_CAP_SPIRAM);
+		arr = heap_caps_malloc(n * sizeof(*arr), APP_BIG_BUF_CAPS);
 		if (arr != NULL)
 		{
 			for (size_t i = 0; i < n; i++)
@@ -1337,7 +1338,7 @@ esp_err_t recorder_export_snapshot(recorder_export_entry_t **out, size_t *count)
 	recorder_export_entry_t *arr = NULL;
 	if (n > 0)
 	{
-		arr = heap_caps_malloc(n * sizeof(*arr), MALLOC_CAP_SPIRAM);
+		arr = heap_caps_malloc(n * sizeof(*arr), APP_BIG_BUF_CAPS);
 		if (arr != NULL)
 		{
 			for (size_t i = 0; i < n; i++)

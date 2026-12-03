@@ -1,0 +1,13 @@
+# SkateSense - classic ESP32 on an ESP32-WROVER module (4 MB SPI flash,
+# 4 MB quad PSRAM). Note: on WROVER, GPIO16/17 are wired to the PSRAM and
+# GPIO6-11 to the SPI flash - never use them for the MPU6050.
+
+# PSRAM: captures (capture_t, ~6 KB each), the dataset index and the
+# export/JSON scratch buffers live in external RAM.
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_USE_MALLOC=y
+# Let Wi-Fi/lwIP buffers go to PSRAM too: classic ESP32 internal DRAM is
+# small and the HTTP server + WebSocket + LittleFS all need some of it.
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y

@@ -64,7 +64,8 @@ all you need at the skatepark is a phone hotspot and a USB power bank.
 
 | Part | Notes |
 |---|---|
-| ESP32-WROVER module or dev board | 4 MB flash, 4 MB PSRAM (PSRAM is required) |
+| ESP32-WROVER module or dev board | 4 MB flash, 4 MB PSRAM (PSRAM is required on the classic ESP32) |
+| *or* an ESP32-C3 board with an on-board MPU6050 | 4 MB flash, no PSRAM needed, sensor already wired (see below) |
 | MPU6050 breakout (GY-521) | 4.7 kΩ I²C pull-ups are already on the board |
 | USB power bank | Small enough to mount on the deck |
 | Mounting | Rigid, e.g. under the deck between the trucks or on a baseplate |
@@ -89,6 +90,29 @@ Change the pins with `idf.py menuconfig` → *SkateSense IMU (MPU6050)*.
 > - Avoid the strapping pins 0, 2, 5, 12 and 15 for SDA/SCL. The breakout's pull-ups would
 >   change the boot mode. GPIO 12 high at reset selects a 1.8 V flash supply, and the
 >   WROVER (3.3 V flash) then fails to boot.
+
+### ESP32-C3 board with an on-board MPU6050
+
+The project also builds for an ESP32-C3 board that carries the MPU6050, a CH340 USB-UART
+and a GND/BOOT jumper. The sensor is wired on the board, and these are the Kconfig
+defaults for `esp32c3`:
+
+| MPU6050 | ESP32-C3 |
+|---|---|
+| SDA | GPIO 2 |
+| SCL | GPIO 3 |
+| INT | GPIO 4 |
+| Address | `0x68` |
+
+```bash
+idf.py set-target esp32c3
+idf.py build
+idf.py -p /dev/ttyUSB0 --before no-reset flash monitor
+```
+
+The board has no auto-reset circuit. To flash it, close the GND/BOOT jumper and replug USB.
+To run the firmware, open the jumper and replug USB again. On the single-core C3, `imu_task`
+shares core 0 with Wi-Fi, and the large buffers come from internal RAM.
 
 Always mount the sensor in the same orientation, and recalibrate after remounting.
 

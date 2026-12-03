@@ -12,6 +12,9 @@
  *    broadcaster, recorder (flash I/O) - everything that may block.
  *  - core 1 (APP_CPU): imu_task only, at the highest application priority,
  *    so sampling never waits for networking or storage.
+ * On a single-core target (ESP32-C3) everything runs on core 0; imu_task
+ * still has the highest application priority, and the MPU FIFO (425 ms at
+ * 200 Hz) absorbs the time Wi-Fi spends above it.
  *
  * For reference, IDF system tasks: esp_timer 22, Wi-Fi 23 and lwIP tcpip 18
  * (both core 0), IPC 24. configMAX_PRIORITIES is 25.
@@ -22,6 +25,8 @@
 
 #ifndef APP_COMMON_TASKS_COMMON_H_
 #define APP_COMMON_TASKS_COMMON_H_
+
+#include "sdkconfig.h"
 
 // WiFi application task (components/server/wifi_app.c)
 #define WIFI_APP_TASK_STACK_SIZE			4096
@@ -42,7 +47,11 @@
 // detection, capture assembly. Producer of the capture and live queues.
 #define IMU_TASK_STACK_SIZE					4096
 #define IMU_TASK_PRIORITY					12
+#if CONFIG_FREERTOS_NUMBER_OF_CORES > 1
 #define IMU_TASK_CORE_ID					1
+#else
+#define IMU_TASK_CORE_ID					0
+#endif
 
 // Recorder task (components/recorder): dataset owner, state machine,
 // LittleFS writes, NVS config. Consumer of the capture and command queues.

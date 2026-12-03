@@ -1,0 +1,6 @@
+# SkateSense - ESP32-C3 board with an on-board MPU6050 (SDA GPIO2, SCL GPIO3,
+# INT GPIO4 - the IMU Kconfig defaults for this target) and a CH340 USB-UART.
+# No PSRAM: the large buffers come from internal RAM (see mem_common.h).
+# Single core: imu_task shares core 0 with Wi-Fi (see tasks_common.h).
+
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_160=y
