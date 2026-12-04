@@ -13,6 +13,11 @@
  * followed by the raw samples (n x 6 int16 little-endian, 6000 B for n = 500).
  * Deleting a record that is not at the end appends a tombstone record.
  *
+ * Model test mode (state TESTING): captures are classified by the on-device
+ * model instead of waiting for a label. Results stay in a RAM ring
+ * (CONFIG_RECORDER_TEST_RAM_RESULTS) until test_save appends the unsaved ones
+ * to /data/test_log.csv (test_log.h); the last capture is kept for the chart.
+ *
  * Firmware 0.1.0 stored base64 text in /data/dataset.jsonl (~8.3 KB per
  * sample instead of ~6.3 KB). That file is converted once at boot
  * (migrate_legacy()) and deleted afterwards.
@@ -26,6 +31,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "cJSON.h"
 #include "esp_heap_caps.h"
@@ -35,15 +41,18 @@
 #include "freertos/task.h"
 #include "sdkconfig.h"
 
+#include "classifier.h"
 #include "dataset_store.h"
 #include "nvs_utils.h"
 #include "sense_base64.h"
 #include "mem_common.h"
 #include "tasks_common.h"
+#include "test_log.h"
 
 static const char TAG[] = "recorder";
 
 #define NVS_KEY_NEXT_ID			"rec_next_id"
+#define NVS_KEY_TEST_GATE		"test_gate"
 #define META_CAP				(REC_META_MAX + 1)
 #define LOOP_TIMEOUT_MS			500
 #define INDEX_INITIAL_CAP		64
@@ -56,6 +65,7 @@ static const char TAG[] = "recorder";
 #define LEGACY_TOMBSTONE_PREFIX	"{\"deleted\":"
 
 _Static_assert(sizeof(imu_sample_t) == IMU_AXES * sizeof(int16_t), "imu_sample_t must be packed int16[6]");
+_Static_assert(REC_TEST_LABELS_MAX == CLASSIFIER_MAX_LABELS, "recorder.h and classifier.h label limits must match");
 _Static_assert(REC_META_MAX == STORE_META_MAX && REC_DATA_MAX == STORE_DATA_MAX, "recorder.h limits must match the store");
 
 typedef struct {
@@ -88,6 +98,12 @@ static capture_t *s_pending;
 static int64_t s_pending_since_us;
 static recorder_event_cb_t s_cb;
 static void *s_cb_ctx;
+static rec_test_result_t *s_test_hist;	// ring of CONFIG_RECORDER_TEST_RAM_RESULTS, s_test_hist_n valid
+static size_t s_test_hist_cap;
+static size_t s_test_hist_head;			// index of the next write
+static size_t s_test_hist_n;
+static capture_t *s_test_cap;			// capture of the latest test result (owned)
+static uint32_t s_test_cap_id;
 
 // ---- recorder_task (and recorder_init before the task starts) only --------
 static QueueHandle_t s_capture_q;
@@ -97,6 +113,10 @@ static char *s_meta;					// PSRAM scratch: one record's metadata (META_CAP)
 static uint8_t *s_data;					// PSRAM scratch: one record's samples (REC_DATA_MAX)
 static int64_t s_unix_offset_ms;		// browser unix ms - uptime ms, set at session start
 static uint32_t s_events;				// events collected during one loop iteration
+static int64_t s_test_unix_offset_ms;	// browser unix ms - uptime ms, set at test start (0 = unknown)
+static uint32_t s_test_next_id = 1;
+static char s_test_header[TEST_LOG_LINE_MAX];
+static bool s_test_stack_logged;
 
 static inline void lock(void)   { xSemaphoreTake(s_mutex, portMAX_DELAY); }
 static inline void unlock(void) { xSemaphoreGive(s_mutex); }
@@ -148,7 +168,7 @@ static void set_state(rec_state_t state)
 	lock();
 	s_st.state = state;
 	unlock();
-	imu_set_capture_enabled(state == REC_STATE_ARMED);
+	imu_set_capture_enabled(state == REC_STATE_ARMED || state == REC_STATE_TESTING);
 	s_events |= REC_EVT_STATE;
 }
 
@@ -599,12 +619,19 @@ static void discard_pending(const char *why)
 	set_state(session ? REC_STATE_ARMED : REC_STATE_IDLE);
 }
 
+static void on_test_capture(capture_t *cap);
+
 static void on_capture(capture_t *cap)
 {
 	lock();
 	const rec_state_t state = s_st.state;
 	unlock();
 
+	if (state == REC_STATE_TESTING)
+	{
+		on_test_capture(cap);
+		return;
+	}
 	if (state != REC_STATE_ARMED)
 	{
 		ESP_LOGI(TAG, "Capture #%u ignored in state %s", (unsigned)cap->seq, recorder_state_str(state));
@@ -623,6 +650,14 @@ static void on_capture(capture_t *cap)
 
 static void cmd_session_start(const recorder_cmd_t *cmd)
 {
+	lock();
+	const bool testing = (s_st.state == REC_STATE_TESTING);
+	unlock();
+	if (testing)
+	{
+		notice(REC_NOTICE_ERROR, "Stop the model test first");
+		return;
+	}
 	if (!labels_contains(LABEL_CAT_TRICK, cmd->session.trick))
 	{
 		notice(REC_NOTICE_ERROR, "Session not started: unknown trick '%s'", cmd->session.trick);
@@ -908,7 +943,7 @@ static void cmd_calibrate(void)
 	lock();
 	s_st.calibrating = false;
 	unlock();
-	imu_set_capture_enabled(state == REC_STATE_ARMED);
+	imu_set_capture_enabled(state == REC_STATE_ARMED || state == REC_STATE_TESTING);
 
 	if (status == IMU_CALIB_OK)
 	{
@@ -1018,6 +1053,441 @@ static void cmd_label_catalog(const recorder_cmd_t *cmd)
 	s_events |= REC_EVT_LABELS | REC_EVT_STATE;
 }
 
+// ---------------------------------------------------------------------------
+// Model test (recorder_task)
+// ---------------------------------------------------------------------------
+
+/** Builds the CSV header; the label columns come from the model. */
+static void build_test_header(void)
+{
+	size_t o = (size_t)snprintf(s_test_header, sizeof(s_test_header),
+			"result,t_unix_ms,time_utc,uptime_ms,capture,model,rider,stance,expected,detected,score,confident,correct");
+	for (size_t i = 0; i < classifier_label_count() && o < sizeof(s_test_header); i++)
+	{
+		o += (size_t)snprintf(s_test_header + o, sizeof(s_test_header) - o, ",p_%s", classifier_label(i));
+	}
+	if (o < sizeof(s_test_header))
+	{
+		snprintf(s_test_header + o, sizeof(s_test_header) - o, ",peak_gyro_dps,peak_acc_g,trigger,dsp_ms,nn_ms");
+	}
+}
+
+static bool test_label_valid(const char *name)
+{
+	if (name[0] == '\0')
+	{
+		return true;	// not specified
+	}
+	for (size_t i = 0; i < classifier_label_count(); i++)
+	{
+		if (strcmp(name, classifier_label(i)) == 0)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+static void refresh_test_log_info(void)
+{
+	size_t rows = 0, bytes = 0;
+	if (s_st.storage_ok)
+	{
+		test_log_stats(&rows, &bytes);
+	}
+	lock();
+	s_st.test_log_rows = (uint32_t)rows;
+	s_st.test_log_bytes = bytes;
+	unlock();
+}
+
+/** Appends @p s as a CSV field: quoted, with quotes doubled. */
+static size_t csv_str(char *dst, size_t cap, size_t o, const char *s)
+{
+	if (o + 1 < cap) dst[o++] = '"';
+	for (; *s != '\0' && o + 2 < cap; s++)
+	{
+		if (*s == '"') dst[o++] = '"';
+		dst[o++] = *s;
+	}
+	if (o + 1 < cap) dst[o++] = '"';
+	dst[o < cap ? o : cap - 1] = '\0';
+	return o;
+}
+
+#define ROW_PRINTF(...) \
+	do { if (o < sizeof(row)) o += (size_t)snprintf(row + o, sizeof(row) - o, __VA_ARGS__); } while (0)
+
+/** Writes @p r as one CSV row to @p f. */
+static bool log_test_result(FILE *f, const rec_test_result_t *r)
+{
+	char row[TEST_LOG_LINE_MAX];
+	size_t o = 0;
+	char utc[48] = "";
+	if (r->t_unix_ms > 0)
+	{
+		const time_t secs = (time_t)(r->t_unix_ms / 1000);
+		struct tm tm;
+		gmtime_r(&secs, &tm);
+		snprintf(utc, sizeof(utc), "%04d-%02d-%02dT%02d:%02d:%02d.%03dZ", tm.tm_year + 1900, tm.tm_mon + 1,
+				tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, (int)(r->t_unix_ms % 1000));
+	}
+	const char *detected = (r->top >= 0) ? classifier_label((size_t)r->top) : "";
+	ROW_PRINTF("%" PRIu32 ",%lld,%s,%" PRIu32 ",%" PRIu32 ",%s v%d,", r->id, (long long)r->t_unix_ms, utc,
+			r->uptime_ms, r->capture_seq, classifier_model_name(), classifier_model_version());
+	if (o < sizeof(row)) o = csv_str(row, sizeof(row), o, r->rider);
+	ROW_PRINTF(",%s,%s,%s,%.3f,%d,%s", recorder_stance_str(r->stance), r->expected, detected, r->top_score,
+			r->confident ? 1 : 0, r->expected[0] == '\0' ? "" : (strcmp(r->expected, detected) == 0 ? "1" : "0"));
+	for (size_t i = 0; i < r->n_labels; i++)
+	{
+		ROW_PRINTF(",%.3f", r->scores[i]);
+	}
+	ROW_PRINTF(",%.1f,%.2f,%s,%u,%u", r->peak_gyro_dps, r->peak_acc_g, trigger_str(r->trigger_source),
+			(unsigned)r->dsp_ms, (unsigned)r->nn_ms);
+	if (o >= sizeof(row))
+	{
+		ESP_LOGW(TAG, "Test log row truncated");
+	}
+	return fprintf(f, "%s\n", row) > 0;
+}
+
+static bool gate_valid(const rec_test_gate_t *g)
+{
+	return g->min_acc_g >= 0.0f && g->min_acc_g <= REC_TEST_GATE_ACC_MAX_G &&
+		   g->min_gyro_dps >= 0.0f && g->min_gyro_dps <= REC_TEST_GATE_GYRO_MAX_DPS;
+}
+
+static void load_test_gate(void)
+{
+	rec_test_gate_t g;
+	if (nvs_load_data(NVS_KEY_TEST_GATE, &g, sizeof(g)) != ESP_OK || !gate_valid(&g))
+	{
+		g.min_acc_g = CONFIG_RECORDER_TEST_MIN_ACC_CG / 100.0f;
+		g.min_gyro_dps = (float)CONFIG_RECORDER_TEST_MIN_GYRO_DPS;
+	}
+	s_st.test_gate = g;
+	ESP_LOGI(TAG, "Test gate: peak >= %.1f g and >= %.0f dps", g.min_acc_g, g.min_gyro_dps);
+}
+
+static void cmd_test_set_gate(const rec_test_gate_t *g)
+{
+	if (!gate_valid(g))
+	{
+		notice(REC_NOTICE_ERROR, "Out of range (acc 0-%.0f g, gyro 0-%.0f dps)", REC_TEST_GATE_ACC_MAX_G,
+				REC_TEST_GATE_GYRO_MAX_DPS);
+		return;
+	}
+	lock();
+	s_st.test_gate = *g;
+	unlock();
+	const esp_err_t err = nvs_save_data(NVS_KEY_TEST_GATE, g, sizeof(*g));
+	notice(err == ESP_OK ? REC_NOTICE_INFO : REC_NOTICE_WARN, "Test threshold: %.1f g and %.0f dps%s",
+			g->min_acc_g, g->min_gyro_dps, err == ESP_OK ? "" : " (NVS save failed)");
+}
+
+static void on_test_capture(capture_t *cap)
+{
+	lock();
+	const rec_test_gate_t gate = s_st.test_gate;
+	const bool weak = cap->peak_acc_g < gate.min_acc_g || cap->peak_gyro_dps < gate.min_gyro_dps;
+	if (weak)
+	{
+		s_st.test_rejected++;
+		s_st.test_reject_seq = cap->seq;
+		s_st.test_reject_acc_g = cap->peak_acc_g;
+		s_st.test_reject_gyro_dps = cap->peak_gyro_dps;
+	}
+	unlock();
+	if (weak)
+	{
+		ESP_LOGI(TAG, "Test: capture #%u ignored, peak %.1f g / %.0f dps below %.1f g / %.0f dps",
+				(unsigned)cap->seq, cap->peak_acc_g, cap->peak_gyro_dps, gate.min_acc_g, gate.min_gyro_dps);
+		imu_capture_free(cap);
+		s_events |= REC_EVT_STATE;
+		return;
+	}
+
+	rec_test_result_t r = { 0 };
+	r.capture_seq = cap->seq;
+	r.uptime_ms = (uint32_t)(cap->trigger_uptime_us / 1000);
+	r.peak_gyro_dps = cap->peak_gyro_dps;
+	r.peak_acc_g = cap->peak_acc_g;
+	r.trigger_source = cap->trigger_source;
+
+	classifier_result_t cr;
+	const esp_err_t err = classifier_run(cap, &cr);
+	if (!s_test_stack_logged)
+	{
+		s_test_stack_logged = true;
+		ESP_LOGI(TAG, "First inference: recorder_task stack high-water mark %u bytes free",
+				(unsigned)uxTaskGetStackHighWaterMark(NULL));
+	}
+	if (err != ESP_OK)
+	{
+		notice(REC_NOTICE_ERROR, "Classification of capture #%u failed: %s", (unsigned)cap->seq, esp_err_to_name(err));
+		imu_capture_free(cap);
+		return;
+	}
+	r.top = cr.top;
+	r.top_score = cr.top_score;
+	r.confident = cr.confident;
+	r.n_labels = cr.n_labels;
+	memcpy(r.scores, cr.scores, sizeof(r.scores));
+	r.dsp_ms = (uint16_t)((cr.dsp_us + 500) / 1000);
+	r.nn_ms = (uint16_t)((cr.nn_us + 500) / 1000);
+	r.t_unix_ms = (s_test_unix_offset_ms != 0) ? s_test_unix_offset_ms + r.uptime_ms : 0;
+
+	const char *detected = classifier_label((size_t)r.top);
+	lock();
+	r.id = s_test_next_id++;
+	memcpy(r.expected, s_st.test_expected, sizeof(r.expected));
+	memcpy(r.rider, s_st.test_rider, sizeof(r.rider));
+	r.stance = s_st.test_stance;
+	const bool correct = r.expected[0] != '\0' && strcmp(r.expected, detected) == 0;
+	// Full ring: the oldest result goes, saved or not.
+	bool dropped_unsaved = false;
+	if (s_test_hist_n == s_test_hist_cap)
+	{
+		dropped_unsaved = !s_test_hist[s_test_hist_head].saved;
+		s_test_hist_n--;
+		if (dropped_unsaved)
+		{
+			s_st.test_unsaved--;
+			s_st.test_dropped++;
+		}
+	}
+	s_test_hist[s_test_hist_head] = r;
+	s_test_hist_head = (s_test_hist_head + 1) % s_test_hist_cap;
+	s_test_hist_n++;
+	s_st.test_unsaved++;
+	s_st.test_ram_n = (uint32_t)s_test_hist_n;
+	const uint32_t dropped = s_st.test_dropped;
+	capture_t *old = s_test_cap;
+	s_test_cap = cap;		// kept for the chart / 3D replay in the web app
+	s_test_cap_id = r.id;
+	s_st.test_n++;
+	if (r.expected[0] != '\0')
+	{
+		s_st.test_n_expected++;
+		if (correct) s_st.test_n_correct++;
+	}
+	unlock();
+	if (old != NULL)
+	{
+		imu_capture_free(old);
+	}
+	s_events |= REC_EVT_TEST | REC_EVT_STATE;
+
+	ESP_LOGI(TAG, "Test #%u: %s %.0f%%%s (capture #%u, dsp %u ms, nn %u ms)", (unsigned)r.id, detected,
+			r.top_score * 100.0f, r.confident ? "" : " - uncertain", (unsigned)cap->seq, (unsigned)r.dsp_ms,
+			(unsigned)r.nn_ms);
+	if (dropped_unsaved && dropped == 1)	// once per clear, not on every result
+	{
+		notice(REC_NOTICE_WARN, "RAM full (%u results): the oldest unsaved ones are being dropped - save to flash",
+				(unsigned)s_test_hist_cap);
+	}
+}
+
+/** Appends every result in RAM not saved yet to the test log on flash. */
+static void cmd_test_save(void)
+{
+	lock();
+	const bool storage_ok = s_st.storage_ok;
+	const uint32_t unsaved = s_st.test_unsaved;
+	unlock();
+	if (!storage_ok)
+	{
+		notice(REC_NOTICE_ERROR, "Storage not available");
+		return;
+	}
+	if (unsaved == 0)
+	{
+		notice(REC_NOTICE_INFO, "Nothing to save - all results are on flash");
+		return;
+	}
+	bool rotated = false;
+	if (test_log_prepare(s_test_header, &rotated) != ESP_OK)
+	{
+		notice(REC_NOTICE_ERROR, "Test log not writable");
+		return;
+	}
+	FILE *f = test_log_open(s_test_header);
+	if (f == NULL)
+	{
+		notice(REC_NOTICE_ERROR, "Test log not writable");
+		return;
+	}
+	// Only recorder_task changes the ring, so it can be read here without the
+	// lock; the lock is only needed to publish the saved flags.
+	size_t written = 0;
+	bool ok = true;
+	size_t idx = (s_test_hist_head + s_test_hist_cap - s_test_hist_n) % s_test_hist_cap;
+	for (size_t i = 0; i < s_test_hist_n && ok; i++, idx = (idx + 1) % s_test_hist_cap)
+	{
+		if (!s_test_hist[idx].saved)
+		{
+			ok = log_test_result(f, &s_test_hist[idx]);
+			written += ok;
+		}
+	}
+	ok = (test_log_close(f) == ESP_OK) && ok;
+	if (ok)
+	{
+		lock();
+		idx = (s_test_hist_head + s_test_hist_cap - s_test_hist_n) % s_test_hist_cap;
+		for (size_t i = 0; i < s_test_hist_n; i++, idx = (idx + 1) % s_test_hist_cap)
+		{
+			s_test_hist[idx].saved = true;
+		}
+		s_st.test_unsaved = 0;
+		unlock();
+	}
+	refresh_test_log_info();
+	refresh_fs_info();
+	s_events |= REC_EVT_TEST | REC_EVT_STATE;
+	if (ok)
+	{
+		notice(rotated ? REC_NOTICE_WARN : REC_NOTICE_INFO, "Saved %u test results to flash%s", (unsigned)written,
+				rotated ? " (new model: previous log kept as test_log.prev.csv)" : "");
+	}
+	else
+	{
+		notice(REC_NOTICE_ERROR, "Saving test results failed (storage full?) - they stay in RAM");
+	}
+}
+
+/** Forgets the results in RAM (and the last capture). */
+static void cmd_test_clear(void)
+{
+	lock();
+	const uint32_t lost = s_st.test_unsaved;
+	s_test_hist_n = 0;
+	s_test_hist_head = 0;
+	capture_t *old = s_test_cap;
+	s_test_cap = NULL;
+	s_test_cap_id = 0;
+	s_st.test_ram_n = 0;
+	s_st.test_unsaved = 0;
+	s_st.test_dropped = 0;
+	s_st.test_n = 0;
+	s_st.test_n_expected = 0;
+	s_st.test_n_correct = 0;
+	s_st.test_rejected = 0;
+	s_st.test_reject_seq = 0;
+	unlock();
+	if (old != NULL)
+	{
+		imu_capture_free(old);
+	}
+	s_events |= REC_EVT_TEST | REC_EVT_STATE;
+	notice(lost ? REC_NOTICE_WARN : REC_NOTICE_INFO, "Test results cleared from RAM%s",
+			lost ? " (unsaved ones discarded)" : "");
+}
+
+static void cmd_test_start(const recorder_cmd_t *cmd)
+{
+	lock();
+	const rec_state_t state = s_st.state;
+	const bool session = s_st.session_active;
+	const bool model_ok = s_st.test_model_ok;
+	unlock();
+
+	if (!model_ok)
+	{
+		notice(REC_NOTICE_ERROR, "Test not started: the model does not match the capture (see the boot log)");
+		return;
+	}
+	if (session || state == REC_STATE_ARMED || state == REC_STATE_PENDING_LABEL)
+	{
+		notice(REC_NOTICE_ERROR, "Stop the recording session first");
+		return;
+	}
+	if (!test_label_valid(cmd->test.expected))
+	{
+		notice(REC_NOTICE_ERROR, "Test not started: the model has no trick '%s'", cmd->test.expected);
+		return;
+	}
+	const int64_t uptime_ms = esp_timer_get_time() / 1000;
+	s_test_unix_offset_ms = (cmd->test.browser_unix_ms > 0) ? cmd->test.browser_unix_ms - uptime_ms : 0;
+
+	lock();
+	strlcpy(s_st.test_rider, cmd->test.rider, sizeof(s_st.test_rider));
+	s_st.test_stance = cmd->test.stance;
+	copy_name(s_st.test_expected, cmd->test.expected);
+	if (state != REC_STATE_TESTING)
+	{
+		s_st.test_n = 0;
+		s_st.test_n_expected = 0;
+		s_st.test_n_correct = 0;
+		s_st.test_rejected = 0;
+		s_st.test_reject_seq = 0;
+	}
+	unlock();
+	if (state != REC_STATE_TESTING)
+	{
+		set_state(REC_STATE_TESTING);
+	}
+	notice(REC_NOTICE_INFO, "%s: %s%s%s", state == REC_STATE_TESTING ? "Test updated" : "Model test started",
+			cmd->test.rider[0] ? cmd->test.rider : "(no name)",
+			cmd->test.expected[0] ? ", expecting " : "", cmd->test.expected);
+}
+
+static void cmd_test_stop(void)
+{
+	lock();
+	const bool testing = (s_st.state == REC_STATE_TESTING);
+	const uint32_t n = s_st.test_n;
+	unlock();
+	if (!testing)
+	{
+		return;
+	}
+	set_state(REC_STATE_IDLE);
+	notice(REC_NOTICE_INFO, "Model test stopped (%u results)", (unsigned)n);
+}
+
+static void cmd_test_expect(const char *expected)
+{
+	if (!test_label_valid(expected))
+	{
+		notice(REC_NOTICE_ERROR, "The model has no trick '%s'", expected);
+		return;
+	}
+	lock();
+	copy_name(s_st.test_expected, expected);
+	unlock();
+	s_events |= REC_EVT_STATE;
+}
+
+/** Deletes the test log on flash; results in RAM stay (and count as unsaved again). */
+static void cmd_test_log_clear(void)
+{
+	lock();
+	const bool storage_ok = s_st.storage_ok;
+	unlock();
+	if (!storage_ok)
+	{
+		notice(REC_NOTICE_ERROR, "Storage not available");
+		return;
+	}
+	if (test_log_clear() != ESP_OK)
+	{
+		notice(REC_NOTICE_ERROR, "Clearing the test log failed");
+		return;
+	}
+	lock();
+	for (size_t i = 0; i < s_test_hist_n; i++)
+	{
+		s_test_hist[(s_test_hist_head + s_test_hist_cap - 1 - i) % s_test_hist_cap].saved = false;
+	}
+	s_st.test_unsaved = (uint32_t)s_test_hist_n;
+	unlock();
+	refresh_test_log_info();
+	refresh_fs_info();
+	s_events |= REC_EVT_TEST;
+	notice(REC_NOTICE_WARN, "Test log on flash deleted (results in RAM kept)");
+}
+
 static void handle_cmd(const recorder_cmd_t *cmd)
 {
 	switch (cmd->type)
@@ -1046,6 +1516,13 @@ static void handle_cmd(const recorder_cmd_t *cmd)
 		case REC_CMD_LABEL_REMOVE:
 		case REC_CMD_LABEL_REORDER:
 		case REC_CMD_LABEL_RESET:		cmd_label_catalog(cmd); break;
+		case REC_CMD_TEST_START:		cmd_test_start(cmd); break;
+		case REC_CMD_TEST_STOP:			cmd_test_stop(); break;
+		case REC_CMD_TEST_EXPECT:		cmd_test_expect(cmd->test.expected); break;
+		case REC_CMD_TEST_SAVE:			cmd_test_save(); break;
+		case REC_CMD_TEST_CLEAR:		cmd_test_clear(); break;
+		case REC_CMD_TEST_LOG_CLEAR:	cmd_test_log_clear(); break;
+		case REC_CMD_TEST_SET_GATE:		cmd_test_set_gate(&cmd->gate); break;
 		default:
 			ESP_LOGW(TAG, "Unknown command %d", (int)cmd->type);
 			break;
@@ -1113,7 +1590,17 @@ esp_err_t recorder_init(QueueHandle_t capture_q)
 	s_data = heap_caps_malloc(REC_DATA_MAX, APP_BIG_BUF_CAPS);
 	s_entries = heap_caps_malloc(INDEX_INITIAL_CAP * sizeof(rec_entry_t), APP_BIG_BUF_CAPS);
 	s_cap = INDEX_INITIAL_CAP;
-	if (s_mutex == NULL || s_cmd_q == NULL || s_qset == NULL || s_meta == NULL || s_data == NULL || s_entries == NULL)
+	s_test_hist_cap = CONFIG_RECORDER_TEST_RAM_RESULTS;
+	s_test_hist = heap_caps_calloc(s_test_hist_cap, sizeof(rec_test_result_t), APP_BIG_BUF_CAPS);
+	if (s_test_hist == NULL)	// not fatal: keep a short history
+	{
+		ESP_LOGW(TAG, "No RAM for %u test results - keeping %d", (unsigned)s_test_hist_cap, REC_TEST_HISTORY);
+		s_test_hist_cap = REC_TEST_HISTORY;
+		s_test_hist = heap_caps_calloc(s_test_hist_cap, sizeof(rec_test_result_t), APP_BIG_BUF_CAPS);
+	}
+	s_st.test_ram_max = (uint32_t)s_test_hist_cap;
+	if (s_mutex == NULL || s_cmd_q == NULL || s_qset == NULL || s_meta == NULL || s_data == NULL || s_entries == NULL ||
+		s_test_hist == NULL)
 	{
 		ESP_LOGE(TAG, "Out of memory");
 		return ESP_ERR_NO_MEM;
@@ -1182,11 +1669,17 @@ esp_err_t recorder_init(QueueHandle_t capture_q)
 		notice(REC_NOTICE_ERROR, "LittleFS not mounted: %s - samples cannot be saved", esp_err_to_name(err));
 	}
 	s_st.next_id = next_id;
+
+	s_st.test_model_ok = (classifier_init() == ESP_OK);
+	load_test_gate();
+	build_test_header();
+	refresh_test_log_info();
 	s_events = 0;	// nobody is listening yet
 
-	ESP_LOGI(TAG, "Recorder ready: %u samples, next id %u, storage %u/%u KB used",
+	ESP_LOGI(TAG, "Recorder ready: %u samples, next id %u, storage %u/%u KB used, test log %u rows",
 			(unsigned)s_st.total, (unsigned)next_id,
-			(unsigned)(s_st.fs_used_bytes / 1024), (unsigned)(s_st.fs_total_bytes / 1024));
+			(unsigned)(s_st.fs_used_bytes / 1024), (unsigned)(s_st.fs_total_bytes / 1024),
+			(unsigned)s_st.test_log_rows);
 	return ESP_OK;
 }
 
@@ -1329,6 +1822,51 @@ esp_err_t recorder_get_pending_preview(uint32_t *seq, uint16_t *trigger_index, i
 	return err;
 }
 
+size_t recorder_get_test_results(rec_test_result_t *out, size_t max)
+{
+	lock();
+	const size_t n = (s_test_hist_n < max) ? s_test_hist_n : max;
+	// Oldest of the n newest entries first.
+	size_t idx = (s_test_hist_head + s_test_hist_cap - n) % s_test_hist_cap;
+	for (size_t i = 0; i < n; i++)
+	{
+		out[i] = s_test_hist[idx];
+		idx = (idx + 1) % s_test_hist_cap;
+	}
+	unlock();
+	return n;
+}
+
+esp_err_t recorder_get_test_preview(uint32_t *id, uint16_t *trigger_index, imu_sample_t *out,
+									size_t max_points, size_t decim, size_t *n_out)
+{
+	if (decim == 0)
+	{
+		return ESP_ERR_INVALID_ARG;
+	}
+	esp_err_t err = ESP_ERR_NOT_FOUND;
+	lock();
+	if (s_test_cap != NULL)
+	{
+		size_t n = 0;
+		for (size_t k = 0; k < s_test_cap->len && n < max_points; k += decim)
+		{
+			out[n++] = s_test_cap->data[k];
+		}
+		*id = s_test_cap_id;
+		*trigger_index = (uint16_t)(s_test_cap->trigger_index / decim);
+		*n_out = n;
+		err = ESP_OK;
+	}
+	unlock();
+	return err;
+}
+
+const char *recorder_test_log_path(void)
+{
+	return TEST_LOG_PATH;
+}
+
 esp_err_t recorder_export_snapshot(recorder_export_entry_t **out, size_t *count)
 {
 	*out = NULL;
@@ -1382,6 +1920,7 @@ const char *recorder_state_str(rec_state_t state)
 		case REC_STATE_IDLE:			return "IDLE";
 		case REC_STATE_ARMED:			return "ARMED";
 		case REC_STATE_PENDING_LABEL:	return "PENDING_LABEL";
+		case REC_STATE_TESTING:			return "TESTING";
 		default:						return "?";
 	}
 }

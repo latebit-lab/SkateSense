@@ -5,13 +5,15 @@ Mock SkateSense device for developing the web app without hardware.
 Serves components/server/webpage/ and implements the /ws protocol of
 components/server/skate_api.h with synthetic IMU data: start a session in the
 browser, and a fake "trick" capture arrives every few seconds while ARMED.
+A model test (Test tab) gets a fake classification every few seconds while
+TESTING, logged to an in-memory CSV (GET /api/test_log).
 
     pip install "websockets>=10,<14"
     python3 tools/mock_device.py [--port 8080] [--pending]
     open http://localhost:8080/
 
 Options for automated screenshots: --pending starts with a capture waiting for
-a label; ?tab=<record|dataset|settings> preselects a tab and ?hold=<s> delays the
+a label; ?tab=<record|test|dataset|settings> preselects a tab and ?hold=<s> delays the
 page "load" event so a headless browser screenshot sees live data.
 """
 
@@ -43,7 +45,17 @@ state = {
     "rev": 0, "dead": 0, "file_bytes": 0, "fs_total": 1769472, "fs_used": 8192,
     "thr": {"gyro_dps": 500, "acc_g": 4.0, "hold_ms": 20}, "imu": {"ok": True, "samples": 0},
     "notice": {"seq": 0, "level": "info", "msg": ""},
+    "test": {"model_ok": True, "rider": "", "stance": "regular", "expected": "", "n": 0, "n_expected": 0,
+             "n_correct": 0, "log_rows": 0, "log_bytes": 0,
+             "gate": {"acc_g": 8.0, "gyro_dps": 600}, "rejected": 0,
+             "ram_n": 0, "ram_max": 150, "unsaved": 0, "dropped": 0},
 }
+MODEL = {"ok": True, "name": "Impo1.0", "version": 1, "threshold": 0.6, "gate_max": {"acc_g": 16, "gyro_dps": 2000},
+         "labels": ["hospitalflip", "impossible", "kickflip", "ollie", "varial_kickflip"]}
+test_results = []     # results in RAM, oldest first (max 150)
+test_capture = None   # {"id", "d"}
+test_log = []         # CSV rows
+test_next_id = 1
 samples = []          # [id, trick, quality, rider, t_unix_ms, peak_gyro, peak_acc, obstacle, stance]
 capture = None        # list of [6] rows (full 500)
 capture_seq = 0
@@ -91,6 +103,58 @@ def make_capture():
     state["_since"] = time.time()
 
 
+def make_test_result():
+    global test_capture, test_next_id
+    tst = state["test"]
+    acc, gyro = round(random.uniform(2, 16), 1), random.randint(200, 1800)
+    if acc < tst["gate"]["acc_g"] or gyro < tst["gate"]["gyro_dps"]:
+        tst["rejected"] += 1
+        tst["last_reject"] = {"seq": test_next_id * 100, "acc_g": acc, "gyro_dps": gyro}
+        return False
+    rows = [synth(i / 200 - 1.0, trick=True) for i in range(500)]
+    labels = MODEL["labels"]
+    exp = state["test"]["expected"]
+    weights = [random.random() ** 3 for _ in labels]
+    weights[labels.index(exp) if exp and random.random() < 0.7 else random.randrange(len(labels))] += 2
+    total = sum(weights)
+    p = [round(w / total, 3) for w in weights]
+    top = max(range(len(p)), key=lambda i: p[i])
+    up = int((time.time() - t0) * 1000)
+    r = {"id": test_next_id, "cap": test_next_id, "t": int(time.time() * 1000), "up": up, "exp": exp,
+         "top": labels[top], "score": p[top], "ok": p[top] >= MODEL["threshold"], "p": p,
+         "gyro": gyro, "acc": acc, "trig": "gyro",
+         "dsp": 18, "nn": 3, "saved": False, "rider": state["test"]["rider"], "stance": state["test"]["stance"]}
+    test_next_id += 1
+    test_results.append(r)
+    del test_results[:-150]
+    test_capture = {"t": "test_capture", "id": r["id"], "decim": 2, "trigger_index": 100, "d": rows[::2]}
+    tst["n"] += 1
+    if exp:
+        tst["n_expected"] += 1
+        tst["n_correct"] += r["top"] == exp
+    sync_test_counts()
+    return True
+
+
+def sync_test_counts():
+    tst = state["test"]
+    tst.update(ram_n=len(test_results), unsaved=sum(not r["saved"] for r in test_results),
+               log_rows=len(test_log), log_bytes=sum(len(x) + 1 for x in test_log))
+
+
+def save_tests():
+    for r in test_results:
+        if not r["saved"]:
+            test_log.append(f'{r["id"]},{r["t"]},,{r["up"]},{r["cap"]},Impo1.0 v1,"{r["rider"]}",{r["stance"]},{r["exp"]},'
+                            f'{r["top"]},{r["score"]},{int(r["ok"])},' + ",".join(map(str, r["p"])))
+            r["saved"] = True
+    sync_test_counts()
+
+
+def test_msg():
+    return {"t": "test", "results": test_results[-30:]}   # like the firmware: the latest 30
+
+
 def counts():
     c = {}
     for s in samples:
@@ -116,7 +180,8 @@ def capture_msg():
 
 HELLO = {"t": "hello", "fw": "mock", "rate": 200, "live_decim": 8, "capture_len": 500, "trigger_index": 200,
          "acc_lsb_per_g": ACC_LSB, "gyro_lsb_per_dps": GYR_LSB, "auto_skip_s": 60, "label_name_max": 23,
-         "labels_max": 32, "rider_max": 31, "thr_limits": {"gyro": [50, 1900], "acc": [0.5, 14], "hold": [0, 100]}, "labels": LABELS}
+         "labels_max": 32, "rider_max": 31, "thr_limits": {"gyro": [50, 1900], "acc": [0.5, 14], "hold": [0, 100]}, "labels": LABELS,
+         "model": MODEL}
 
 
 def info_msg():
@@ -137,7 +202,9 @@ def handle_cmd(m):
     """Returns a direct reply or None; mutates the mock state like recorder_task would."""
     global capture
     cmd = m.get("cmd")
-    if cmd == "session_start":
+    if cmd == "session_start" and state["state"] == "TESTING":
+        notice("Stop the model test first", "error")
+    elif cmd == "session_start":
         state.update(session=True, rider=m["rider"], trick=m["trick"], obstacle=m.get("obstacle", LABELS["obstacle"][0]),
                      stance=m.get("stance", "regular"))
         if state["state"] == "IDLE":
@@ -187,6 +254,47 @@ def handle_cmd(m):
             lst[:] = m["names"]
         notice(f"{cmd} {cat} {name or ''}")
         return "labels"
+    elif cmd == "test_start":
+        if state["session"]:
+            notice("Stop the recording session first", "error")
+        else:
+            tst = state["test"]
+            if state["state"] != "TESTING":
+                tst.update(n=0, n_expected=0, n_correct=0, rejected=0)
+                tst.pop("last_reject", None)
+            tst.update(rider=m.get("rider", ""), stance=m.get("stance", "regular"), expected=m.get("expected", ""))
+            state["state"] = "TESTING"
+            notice(f"Model test started: {tst['rider'] or '(no name)'}")
+    elif cmd == "test_stop" and state["state"] == "TESTING":
+        state["state"] = "IDLE"
+        notice(f"Model test stopped ({state['test']['n']} results)")
+    elif cmd == "test_set_gate":
+        state["test"]["gate"] = {"acc_g": m["min_acc_g"], "gyro_dps": m["min_gyro_dps"]}
+        notice(f"Test threshold: {m['min_acc_g']} g and {m['min_gyro_dps']} dps")
+    elif cmd == "test_expect":
+        state["test"]["expected"] = m.get("expected", "")
+    elif cmd == "test_save":
+        n = state["test"]["unsaved"]
+        save_tests()
+        notice(f"Saved {n} test results to flash" if n else "Nothing to save - all results are on flash")
+        return "test"
+    elif cmd == "test_clear":
+        global test_capture
+        test_results.clear()
+        test_capture = None
+        state["test"].update(n=0, n_expected=0, n_correct=0, rejected=0, dropped=0)
+        sync_test_counts()
+        notice("Test results cleared from RAM", "warn")
+        return "test"
+    elif cmd == "test_log_clear":
+        test_log.clear()
+        for r in test_results:
+            r["saved"] = False
+        sync_test_counts()
+        notice("Test log on flash deleted (results in RAM kept)", "warn")
+        return "test"
+    elif cmd == "get_test":
+        return "get_test"
     elif cmd == "get_samples":
         return {"t": "samples", "rev": state["rev"], "items": samples}
     elif cmd == "get_info":
@@ -210,6 +318,15 @@ async def ws_handler(ws, path=None):
                     await ws.send(json.dumps(capture_msg()))
                 continue
             reply = handle_cmd(m)
+            if reply == "get_test":
+                await ws.send(json.dumps(test_msg()))
+                if test_capture:
+                    await ws.send(json.dumps(test_capture))
+                continue
+            if reply == "test":
+                websockets.broadcast(clients, json.dumps(test_msg()))
+                websockets.broadcast(clients, json.dumps(state_msg()))
+                continue
             if reply == "labels":
                 websockets.broadcast(clients, json.dumps({"t": "labels", "labels": LABELS}))
                 reply = None
@@ -240,6 +357,14 @@ async def ticker():
                 armed_since = None
                 websockets.broadcast(clients, json.dumps(state_msg()))
                 websockets.broadcast(clients, json.dumps(capture_msg()))
+        elif state["state"] == "TESTING":
+            armed_since = armed_since or t
+            if t - armed_since > 5:
+                armed_since = None
+                if make_test_result():
+                    websockets.broadcast(clients, json.dumps(test_msg()))
+                    websockets.broadcast(clients, json.dumps(test_capture))
+                websockets.broadcast(clients, json.dumps(state_msg()))
         else:
             armed_since = None
         websockets.broadcast(clients, json.dumps({"t": "live", "d": rows}))
@@ -257,6 +382,11 @@ async def process_request(path, headers):
     if url.path == "/api/export":
         body = json.dumps({"version": 1, "fw": "mock", "sample_rate_hz": 200, "samples": []}).encode()
         return http.HTTPStatus.OK, [("Content-Type", "application/json")], body
+    if url.path == "/api/test_log":
+        header = "result,t_unix_ms,time_utc,uptime_ms,capture,model,rider,stance,expected,detected,score,confident," + \
+                 ",".join("p_" + n for n in MODEL["labels"])
+        body = "\n".join([header] + test_log).encode() + b"\n"
+        return http.HTTPStatus.OK, [("Content-Type", "text/csv")], body
     if url.path.startswith("/api/"):
         return http.HTTPStatus.OK, [("Content-Type", "application/json")], b'{"ssid":"MyPhone","password":"secret","ip":"172.20.10.5"}'
     name = "index.html" if url.path == "/" else url.path.lstrip("/")

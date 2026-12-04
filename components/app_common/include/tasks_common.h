@@ -55,7 +55,9 @@
 
 // Recorder task (components/recorder): dataset owner, state machine,
 // LittleFS writes, NVS config. Consumer of the capture and command queues.
-#define RECORDER_TASK_STACK_SIZE			6144
+// Also runs the trick classifier in model test mode (Edge Impulse DSP + NN,
+// the first inference logs the stack high-water mark).
+#define RECORDER_TASK_STACK_SIZE			8192
 #define RECORDER_TASK_PRIORITY				6
 #define RECORDER_TASK_CORE_ID				0
 

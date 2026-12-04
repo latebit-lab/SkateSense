@@ -11,8 +11,19 @@
  *     ^                       |                     |
  *     +------session_stop-----+---------------------+  (a pending capture is discarded)
  *
- * Captures are only produced while ARMED (the recorder drives
+ *   IDLE --test_start--> TESTING --capture--> classify, log, TESTING
+ *     ^                     |
+ *     +-----test_stop-------+
+ *
+ * Captures are only produced while ARMED or TESTING (the recorder drives
  * imu_set_capture_enabled()); one arriving in any other state is freed.
+ * A recording session and a model test exclude each other.
+ *
+ * Model test: every capture is classified on the device (classifier.h) and
+ * the result, with its timestamp, is kept in RAM (CONFIG_RECORDER_TEST_RAM_RESULTS,
+ * oldest dropped when full, lost on reboot). The test_save command appends
+ * every result not saved yet to the test log on flash (/data/test_log.csv,
+ * see test_log.h). The dataset is not touched.
  *
  * Storage: each labelled sample is appended to /data/dataset.bin on
  * LittleFS as a binary record (JSON metadata + raw int16 samples + CRC32,
@@ -51,6 +62,10 @@ extern "C" {
 #define REC_NOTICE_MAX		96
 #define REC_META_MAX		1024				// max metadata JSON per record (bytes, without NUL)
 #define REC_DATA_MAX		(4 * 500 * 12)		// max sample bytes per record (n x 6 int16)
+#define REC_TEST_HISTORY	30					// latest test results sent to the web app
+#define REC_TEST_LABELS_MAX	16					// = CLASSIFIER_MAX_LABELS
+#define REC_TEST_GATE_ACC_MAX_G		16.0f		// limits of the test gate (sensor range)
+#define REC_TEST_GATE_GYRO_MAX_DPS	2000.0f
 
 /** The rider's natural stance (front foot), stored with every sample. */
 typedef enum {
@@ -62,6 +77,7 @@ typedef enum {
 	REC_STATE_IDLE = 0,			// no session
 	REC_STATE_ARMED,			// session active, trick selected, waiting for a trigger
 	REC_STATE_PENDING_LABEL,	// a capture waits for a label
+	REC_STATE_TESTING,			// model test running: every capture is classified and logged
 } rec_state_t;
 
 typedef enum {
@@ -80,7 +96,25 @@ typedef enum {
 	REC_CMD_LABEL_REMOVE,
 	REC_CMD_LABEL_REORDER,		// new order of a whole category (drag & drop)
 	REC_CMD_LABEL_RESET,
+	REC_CMD_TEST_START,
+	REC_CMD_TEST_STOP,
+	REC_CMD_TEST_EXPECT,		// change the expected trick during a test
+	REC_CMD_TEST_SAVE,			// append every unsaved result in RAM to the test log on flash
+	REC_CMD_TEST_CLEAR,			// forget the results in RAM (saved or not)
+	REC_CMD_TEST_LOG_CLEAR,		// delete the test log on flash
+	REC_CMD_TEST_SET_GATE,		// minimum capture peaks for classification
 } rec_cmd_type_t;
+
+/**
+ * Model test gate: a capture is classified only when both its peak |acc|
+ * and its peak |gyro| reach these values; weaker ones are ignored. The
+ * trigger thresholds stay as they are, so the capture window is aligned
+ * like the training data.
+ */
+typedef struct {
+	float min_acc_g;
+	float min_gyro_dps;
+} rec_test_gate_t;
 
 typedef struct {
 	rec_cmd_type_t type;
@@ -113,6 +147,13 @@ typedef struct {
 			label_name_t *order;
 			uint8_t count;
 		} label;						// LABEL_ADD / LABEL_REMOVE / LABEL_REORDER / LABEL_RESET
+		struct {
+			char rider[REC_RIDER_MAX];
+			uint8_t stance;				// rec_stance_t
+			label_name_t expected;		// trick the rider is doing, "" = not specified
+			int64_t browser_unix_ms;	// browser clock at test start (0 = unknown)
+		} test;							// TEST_START / TEST_EXPECT (expected only)
+		rec_test_gate_t gate;			// TEST_SET_GATE
 	};
 } recorder_cmd_t;
 
@@ -122,6 +163,7 @@ typedef struct {
 #define REC_EVT_CAPTURE		(1u << 1)	// a new capture is pending a label
 #define REC_EVT_DATASET		(1u << 2)	// samples added or removed
 #define REC_EVT_LABELS		(1u << 3)	// label catalog changed
+#define REC_EVT_TEST		(1u << 4)	// a new test result
 
 typedef void (*recorder_event_cb_t)(uint32_t events, void *ctx);
 
@@ -161,6 +203,26 @@ typedef struct {
 	size_t fs_total_bytes;
 	size_t fs_used_bytes;
 
+	// Model test (state TESTING)
+	bool test_model_ok;				// classifier loaded and matching the capture
+	char test_rider[REC_RIDER_MAX];
+	uint8_t test_stance;			// rec_stance_t
+	label_name_t test_expected;		// "" = not specified
+	uint32_t test_n;				// results in the current (or last) test
+	uint32_t test_n_expected;		// ... of them with an expected trick
+	uint32_t test_n_correct;		// ... of them detected as the expected trick
+	rec_test_gate_t test_gate;
+	uint32_t test_rejected;			// captures below the gate in the current (or last) test
+	uint32_t test_reject_seq;		// capture seq of the last rejected one, 0 if none
+	float test_reject_acc_g;		// ... its peaks
+	float test_reject_gyro_dps;
+	uint32_t test_ram_n;			// results in RAM
+	uint32_t test_ram_max;			// RAM capacity
+	uint32_t test_unsaved;			// ... of them not saved to flash yet
+	uint32_t test_dropped;			// unsaved results dropped because the RAM was full
+	uint32_t test_log_rows;			// rows in the test log
+	size_t test_log_bytes;
+
 	// Last user-facing message ("Saved #12 kickflip / clean", errors...)
 	uint32_t notice_seq;
 	rec_notice_level_t notice_level;
@@ -179,6 +241,28 @@ typedef struct {
 	label_name_t quality;
 	label_name_t obstacle;
 } recorder_sample_info_t;
+
+/** One classified capture of a model test. */
+typedef struct {
+	uint32_t id;					// result number since boot (1, 2, ...)
+	uint32_t capture_seq;
+	int64_t t_unix_ms;				// 0 if the browser clock was unknown at test start
+	uint32_t uptime_ms;				// trigger time since boot
+	label_name_t expected;			// "" = not specified
+	int8_t top;						// index into classifier_label(), -1 on error
+	float top_score;
+	bool confident;					// top_score >= the model threshold
+	uint8_t n_labels;
+	float scores[REC_TEST_LABELS_MAX];
+	float peak_gyro_dps;
+	float peak_acc_g;
+	uint8_t trigger_source;			// imu_trigger_source_t bits
+	uint16_t dsp_ms;
+	uint16_t nn_ms;
+	bool saved;						// written to the test log on flash
+	uint8_t stance;					// rec_stance_t
+	char rider[REC_RIDER_MAX];
+} rec_test_result_t;
 
 /** Per (trick, quality) sample count. */
 typedef struct {
@@ -229,6 +313,23 @@ size_t recorder_get_counts(recorder_count_t *out, size_t max);
  */
 esp_err_t recorder_get_pending_preview(uint32_t *seq, uint16_t *trigger_index, imu_sample_t *out,
 									   size_t max_points, size_t decim, size_t *n_out);
+
+/**
+ * Copies up to @p max of the latest test results, oldest first.
+ * @return number copied.
+ */
+size_t recorder_get_test_results(rec_test_result_t *out, size_t max);
+
+/**
+ * Copies the capture of the latest test result, decimated by @p decim
+ * (like recorder_get_pending_preview()). @p id receives the result id.
+ * @return ESP_ERR_NOT_FOUND when there is none.
+ */
+esp_err_t recorder_get_test_preview(uint32_t *id, uint16_t *trigger_index, imu_sample_t *out,
+									size_t max_points, size_t decim, size_t *n_out);
+
+/** Path of the test log (CSV), for the download handler. */
+const char *recorder_test_log_path(void);
 
 /** Snapshot of the record locations (PSRAM array, free with free()). */
 esp_err_t recorder_export_snapshot(recorder_export_entry_t **out, size_t *count);

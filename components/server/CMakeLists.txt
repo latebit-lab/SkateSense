@@ -22,5 +22,6 @@ idf_component_register(
     	app_common
     	imu
     	recorder
+    	classifier
     	esp_app_format
 )

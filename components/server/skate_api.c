@@ -1,7 +1,7 @@
 /*
  * skate_api.c
  *
- * SkateSense WebSocket API, broadcaster task and dataset export.
+ * SkateSense WebSocket API, broadcaster task, dataset export and test log download.
  * See skate_api.h for the protocol.
  */
 
@@ -24,6 +24,7 @@
 #include "freertos/task.h"
 #include "sdkconfig.h"
 
+#include "classifier.h"
 #include "imu.h"
 #include "labels.h"
 #include "recorder.h"
@@ -220,7 +221,17 @@ static void build_hello(sb_t *sb)
 			  LABEL_NAME_MAX - 1, LABELS_MAX_PER_CAT, REC_RIDER_MAX - 1,
 			  IMU_GYRO_THR_MIN_DPS, IMU_GYRO_THR_MAX_DPS, IMU_ACC_THR_MIN_G, IMU_ACC_THR_MAX_G, IMU_HOLD_MAX_MS);
 	sb_labels_obj(sb);
-	sb_printf(sb, "}");
+	sb_printf(sb, ",\"model\":{\"ok\":%s,\"name\":", classifier_ready() ? "true" : "false");
+	sb_json_str(sb, classifier_model_name());
+	sb_printf(sb, ",\"version\":%d,\"threshold\":%.2f,\"gate_max\":{\"acc_g\":%.0f,\"gyro_dps\":%.0f},\"labels\":[",
+			  classifier_model_version(), (double)classifier_threshold(), REC_TEST_GATE_ACC_MAX_G,
+			  REC_TEST_GATE_GYRO_MAX_DPS);
+	for (size_t i = 0; i < classifier_label_count(); i++)
+	{
+		if (i > 0) sb_printf(sb, ",");
+		sb_json_str(sb, classifier_label(i));
+	}
+	sb_printf(sb, "]}}");
 }
 
 static void build_labels(sb_t *sb)
@@ -292,6 +303,24 @@ static void build_state(sb_t *sb)
 			  thr.gyro_dps, thr.acc_g, thr.hold_ms, imu.present ? "true" : "false", imu.samples,
 			  cal.valid ? imu_up_axis_str(cal.up_axis) : "");
 
+	sb_printf(sb, ",\"test\":{\"model_ok\":%s,\"rider\":", st.test_model_ok ? "true" : "false");
+	sb_json_str(sb, st.test_rider);
+	sb_printf(sb, ",\"stance\":\"%s\",\"expected\":", recorder_stance_str(st.test_stance));
+	sb_json_str(sb, st.test_expected);
+	sb_printf(sb, ",\"n\":%" PRIu32 ",\"n_expected\":%" PRIu32 ",\"n_correct\":%" PRIu32
+				  ",\"log_rows\":%" PRIu32 ",\"log_bytes\":%u,\"gate\":{\"acc_g\":%.1f,\"gyro_dps\":%.0f}"
+				  ",\"rejected\":%" PRIu32 ",\"ram_n\":%" PRIu32 ",\"ram_max\":%" PRIu32 ",\"unsaved\":%" PRIu32
+				  ",\"dropped\":%" PRIu32,
+			  st.test_n, st.test_n_expected, st.test_n_correct, st.test_log_rows, (unsigned)st.test_log_bytes,
+			  st.test_gate.min_acc_g, st.test_gate.min_gyro_dps, st.test_rejected, st.test_ram_n, st.test_ram_max,
+			  st.test_unsaved, st.test_dropped);
+	if (st.test_reject_seq != 0)
+	{
+		sb_printf(sb, ",\"last_reject\":{\"seq\":%" PRIu32 ",\"acc_g\":%.1f,\"gyro_dps\":%.0f}",
+				  st.test_reject_seq, st.test_reject_acc_g, st.test_reject_gyro_dps);
+	}
+	sb_printf(sb, "}");
+
 	sb_printf(sb, ",\"notice\":{\"seq\":%" PRIu32 ",\"level\":\"%s\",\"msg\":", st.notice_seq,
 			  levels[st.notice_level <= REC_NOTICE_ERROR ? st.notice_level : 0]);
 	sb_json_str(sb, st.notice);
@@ -319,6 +348,68 @@ static bool build_capture(sb_t *sb)
 	{
 		sb_printf(sb, "{\"t\":\"capture\",\"seq\":%" PRIu32 ",\"decim\":%d,\"trigger_index\":%u,\"d\":[",
 				  seq, PREVIEW_DECIM, (unsigned)trig);
+		for (size_t i = 0; i < n; i++)
+		{
+			if (i > 0) sb_printf(sb, ",");
+			append_sample_row(sb, &pts[i]);
+		}
+		sb_printf(sb, "]}");
+	}
+	heap_caps_free(pts);
+	return ok;
+}
+
+static void append_test_result(sb_t *sb, const rec_test_result_t *r)
+{
+	sb_printf(sb, "{\"id\":%" PRIu32 ",\"cap\":%" PRIu32 ",\"t\":%lld,\"up\":%" PRIu32 ",\"exp\":",
+			  r->id, r->capture_seq, (long long)r->t_unix_ms, r->uptime_ms);
+	sb_json_str(sb, r->expected);
+	sb_printf(sb, ",\"top\":");
+	sb_json_str(sb, r->top >= 0 ? classifier_label((size_t)r->top) : "");
+	sb_printf(sb, ",\"score\":%.3f,\"ok\":%s,\"p\":[", r->top_score, r->confident ? "true" : "false");
+	for (size_t i = 0; i < r->n_labels; i++)
+	{
+		sb_printf(sb, "%s%.3f", i > 0 ? "," : "", r->scores[i]);
+	}
+	sb_printf(sb, "],\"gyro\":%.0f,\"acc\":%.2f,\"trig\":\"%s\",\"dsp\":%u,\"nn\":%u,\"saved\":%s}",
+			  r->peak_gyro_dps, r->peak_acc_g, trigger_name(r->trigger_source), (unsigned)r->dsp_ms,
+			  (unsigned)r->nn_ms, r->saved ? "true" : "false");
+}
+
+/** Latest model test results, oldest first. */
+static void build_test(sb_t *sb)
+{
+	sb_printf(sb, "{\"t\":\"test\",\"results\":[");
+	rec_test_result_t *res = heap_caps_malloc(REC_TEST_HISTORY * sizeof(*res), APP_BIG_BUF_CAPS);
+	if (res != NULL)
+	{
+		const size_t n = recorder_get_test_results(res, REC_TEST_HISTORY);
+		for (size_t i = 0; i < n; i++)
+		{
+			if (i > 0) sb_printf(sb, ",");
+			append_test_result(sb, &res[i]);
+		}
+		heap_caps_free(res);
+	}
+	sb_printf(sb, "]}");
+}
+
+/** Capture of the latest test result. @return false when there is none. */
+static bool build_test_capture(sb_t *sb)
+{
+	imu_sample_t *pts = heap_caps_malloc(PREVIEW_MAX_POINTS * sizeof(imu_sample_t), APP_BIG_BUF_CAPS);
+	if (pts == NULL)
+	{
+		return false;
+	}
+	uint32_t id = 0;
+	uint16_t trig = 0;
+	size_t n = 0;
+	const bool ok = recorder_get_test_preview(&id, &trig, pts, PREVIEW_MAX_POINTS, PREVIEW_DECIM, &n) == ESP_OK;
+	if (ok)
+	{
+		sb_printf(sb, "{\"t\":\"test_capture\",\"id\":%" PRIu32 ",\"decim\":%d,\"trigger_index\":%u,\"d\":[",
+				  id, PREVIEW_DECIM, (unsigned)trig);
 		for (size_t i = 0; i < n; i++)
 		{
 			if (i > 0) sb_printf(sb, ",");
@@ -579,6 +670,51 @@ static const char *parse_recorder_cmd(const char *name, const cJSON *msg, record
 	if (strcmp(name, "calibrate") == 0)    { cmd->type = REC_CMD_CALIBRATE; return NULL; }
 	if (strcmp(name, "compact") == 0)      { cmd->type = REC_CMD_COMPACT; return NULL; }
 	if (strcmp(name, "clear_all") == 0)    { cmd->type = REC_CMD_CLEAR_ALL; return NULL; }
+	if (strcmp(name, "test_stop") == 0)      { cmd->type = REC_CMD_TEST_STOP; return NULL; }
+	if (strcmp(name, "test_log_clear") == 0) { cmd->type = REC_CMD_TEST_LOG_CLEAR; return NULL; }
+	if (strcmp(name, "test_save") == 0)      { cmd->type = REC_CMD_TEST_SAVE; return NULL; }
+	if (strcmp(name, "test_clear") == 0)     { cmd->type = REC_CMD_TEST_CLEAR; return NULL; }
+	if (strcmp(name, "test_set_gate") == 0)
+	{
+		cmd->type = REC_CMD_TEST_SET_GATE;
+		const cJSON *a = cJSON_GetObjectItemCaseSensitive(msg, "min_acc_g");
+		const cJSON *g = cJSON_GetObjectItemCaseSensitive(msg, "min_gyro_dps");
+		if (!cJSON_IsNumber(a) || !cJSON_IsNumber(g))
+		{
+			return "test_set_gate needs min_acc_g and min_gyro_dps";
+		}
+		cmd->gate.min_acc_g = (float)a->valuedouble;
+		cmd->gate.min_gyro_dps = (float)g->valuedouble;
+		return NULL;
+	}
+	if (strcmp(name, "test_start") == 0 || strcmp(name, "test_expect") == 0)
+	{
+		const bool start = (name[5] == 's');
+		cmd->type = start ? REC_CMD_TEST_START : REC_CMD_TEST_EXPECT;
+		// expected: a model label, or "" / missing = not specified
+		const cJSON *exp = cJSON_GetObjectItemCaseSensitive(msg, "expected");
+		if (cJSON_IsString(exp) && exp->valuestring != NULL && exp->valuestring[0] != '\0' &&
+			!get_name(msg, "expected", cmd->test.expected))
+		{
+			return "expected trick name too long";
+		}
+		if (!start)
+		{
+			return NULL;
+		}
+		const cJSON *rider = cJSON_GetObjectItemCaseSensitive(msg, "rider");
+		copy_utf8(cmd->test.rider, sizeof(cmd->test.rider),
+				  (cJSON_IsString(rider) && rider->valuestring != NULL) ? rider->valuestring : "");
+		const cJSON *stance = cJSON_GetObjectItemCaseSensitive(msg, "stance");
+		if (stance != NULL && !recorder_stance_parse(cJSON_IsString(stance) ? stance->valuestring : NULL,
+													 &cmd->test.stance))
+		{
+			return "stance must be regular or goofy";
+		}
+		const cJSON *ms = cJSON_GetObjectItemCaseSensitive(msg, "unix_ms");
+		cmd->test.browser_unix_ms = cJSON_IsNumber(ms) ? (int64_t)ms->valuedouble : 0;
+		return NULL;
+	}
 	if (strcmp(name, "select_trick") == 0)
 	{
 		cmd->type = REC_CMD_SELECT_TRICK;
@@ -722,6 +858,22 @@ static esp_err_t send_capture(httpd_req_t *req)
 	return err;
 }
 
+static esp_err_t send_test_capture(httpd_req_t *req)
+{
+	sb_t sb;
+	if (!sb_init(&sb, 12 * 1024))
+	{
+		return ESP_ERR_NO_MEM;
+	}
+	esp_err_t err = ESP_OK;
+	if (build_test_capture(&sb))
+	{
+		err = ws_reply(req, &sb);
+	}
+	sb_free(&sb);
+	return err;
+}
+
 static esp_err_t ws_handle_message(httpd_req_t *req, const char *text)
 {
 	cJSON *msg = cJSON_Parse(text);
@@ -745,6 +897,11 @@ static esp_err_t ws_handle_message(httpd_req_t *req, const char *text)
 	else if (strcmp(name, "get_samples") == 0) err = send_built(req, build_samples, 4096);
 	else if (strcmp(name, "get_info") == 0)    err = send_built(req, build_info, 1024);
 	else if (strcmp(name, "get_capture") == 0) err = send_capture(req);
+	else if (strcmp(name, "get_test") == 0)
+	{
+		err = send_built(req, build_test, 4096);
+		if (err == ESP_OK) err = send_test_capture(req);
+	}
 	else if (strcmp(name, "get_sample_data") == 0)
 	{
 		const cJSON *id_j = cJSON_GetObjectItemCaseSensitive(msg, "id");
@@ -935,6 +1092,17 @@ static void bcast_task(void *arg)
 			build_state(&sb);
 			broadcast(hd, fds, n_fds, &sb);
 			last_state_us = now;
+		}
+		if (events & REC_EVT_TEST)
+		{
+			sb.len = 0;
+			build_test(&sb);
+			broadcast(hd, fds, n_fds, &sb);
+			sb.len = 0;
+			if (build_test_capture(&sb))
+			{
+				broadcast(hd, fds, n_fds, &sb);
+			}
 		}
 		if (events & REC_EVT_CAPTURE)
 		{
@@ -1134,6 +1302,45 @@ static esp_err_t export_handler(httpd_req_t *req)
 }
 
 // ---------------------------------------------------------------------------
+// Test log download
+// ---------------------------------------------------------------------------
+
+static esp_err_t test_log_handler(httpd_req_t *req)
+{
+	FILE *f = fopen(recorder_test_log_path(), "r");
+	if (f == NULL)
+	{
+		httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "No test log yet - run a model test first");
+		return ESP_FAIL;
+	}
+	char *chunk = heap_caps_malloc(EXPORT_CHUNK_SIZE, APP_BIG_BUF_CAPS);
+	if (chunk == NULL)
+	{
+		fclose(f);
+		httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Out of memory");
+		return ESP_FAIL;
+	}
+	httpd_resp_set_type(req, "text/csv");
+	httpd_resp_set_hdr(req, "Content-Disposition", "attachment; filename=\"skatesense-test-log.csv\"");
+	httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+
+	esp_err_t err = ESP_OK;
+	size_t n;
+	while (err == ESP_OK && (n = fread(chunk, 1, EXPORT_CHUNK_SIZE, f)) > 0)
+	{
+		err = httpd_resp_send_chunk(req, chunk, (ssize_t)n);
+	}
+	fclose(f);
+	heap_caps_free(chunk);
+	if (err != ESP_OK)
+	{
+		ESP_LOGW(TAG, "Test log download aborted by the client");
+		return ESP_FAIL;
+	}
+	return httpd_resp_send_chunk(req, NULL, 0);
+}
+
+// ---------------------------------------------------------------------------
 // Restart
 // ---------------------------------------------------------------------------
 
@@ -1201,7 +1408,13 @@ void skate_api_register(httpd_handle_t server)
 		.method = HTTP_POST,
 		.handler = restart_handler,
 	};
-	const httpd_uri_t *uris[] = { &ws, &export_uri, &restart };
+	const httpd_uri_t test_log = {
+		.uri = "/api/test_log",
+		.method = HTTP_GET,
+		.handler = test_log_handler,
+	};
+	const httpd_uri_t *uris[] = { &ws, &export_uri, &restart, &test_log };
+	_Static_assert(sizeof(uris) / sizeof(uris[0]) == SKATE_API_URI_HANDLERS, "update SKATE_API_URI_HANDLERS");
 	for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++)
 	{
 		esp_err_t err = httpd_register_uri_handler(server, uris[i]);

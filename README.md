@@ -24,6 +24,7 @@ skatepark, and export a clean dataset for training a trick classifier.
 - [Getting started](#getting-started)
 - [Usage](#usage)
 - [Exporting to Edge Impulse](#exporting-to-edge-impulse)
+- [Testing the model on the board](#testing-the-model-on-the-board)
 - [Architecture](#architecture)
 - [Storage format](#storage-format)
 - [WebSocket protocol](#websocket-protocol)
@@ -308,6 +309,65 @@ you to configure the CSV Wizard: timestamp column `timestamp` (milliseconds), va
 **Suggested impulse:** a 2500 ms window (or ~1500 ms with a stride, to stay centred on the
 trigger at 1.0 s), 200 Hz, *Spectral analysis* or raw data, and a classification block.
 
+## Testing the model on the board
+
+The trained impulse runs on the board itself: the **Test** tab works like Record, but
+every capture is classified by the model right after it ends, instead of waiting for a
+label.
+
+1. In Studio, *Deployment → C++ library*, build it and download the zip.
+2. Replace the contents of [`components/classifier/ei_model/`](components/classifier/ei_model/)
+   with the zip's contents (`edge-impulse-sdk/`, `model-parameters/`, `tflite-model/`).
+3. Build and flash. The boot log shows `Model <name> v<n>: <k> labels`. If the model's
+   window, rate or axes do not match the capture (500 samples at 200 Hz, `accX` … `gyrZ`),
+   the log says so and the Test tab shows **NO MODEL**.
+
+The model is fed exactly what the converter writes for Edge Impulse: the full 2.5 s capture,
+calibration offsets applied, acceleration in m/s² and angular rate in deg/s. Goofy samples
+are **not** mirrored on the board. If you trained with `--mirror-goofy`, test as a regular
+rider, or mirror on the board as well.
+
+**Running a test:** enter the rider and, optionally, the trick you are going to do, then
+*Start test* and ride. The tab shows the detected trick with a bar for each class, the
+capture chart, the last 30 results and, when you chose a trick, how many detections were
+correct. Results below the model's threshold (`EI_CLASSIFIER_THRESHOLD`, 60 % for Impo1.0)
+are marked with **?**. The model has no `no_trick` class, so every capture gets a trick name,
+including a hard push or a kicked board. A recording session and a test cannot run at the
+same time.
+
+**Detection threshold:** in a test, a capture is classified only when its peak |acc|
+**and** peak |gyro| reach the threshold on the Test tab (default 8 g and 600 dps, stored on
+the board; Kconfig `RECORDER_TEST_MIN_ACC_CG` / `RECORDER_TEST_MIN_GYRO_DPS`). Weaker
+captures, such as moving the board by hand, are ignored and counted, and the tab shows the
+peaks of the last ignored one, which helps with tuning. The trigger thresholds are
+deliberately left alone. The window is aligned to the start of the trigger, so a stricter
+trigger would shift every window by 100–450 ms against the training data (measured on the
+recorded tricks), and the model would see a different part of the trick. Every recorded
+trick peaked at 12.4 g or more and 687 dps or more.
+
+**Saving results:** results are kept in **RAM** only (the last 150, Kconfig
+`RECORDER_TEST_RAM_RESULTS`), so they are lost when the board restarts. *Save all to flash*
+appends every result not saved yet to `/data/test_log.csv` in one write, and the Results
+table marks saved rows with ✓. When the RAM is full, the oldest result is dropped, and the
+tab warns if unsaved ones were lost. *Download CSV* (`GET /api/test_log`) gets the flash log.
+*Clear RAM* forgets the results in RAM, and *Delete flash log* removes the file but keeps the
+results in RAM, which then count as unsaved again. Columns:
+
+| Column | Meaning |
+|---|---|
+| `result`, `capture` | Result number and capture number since boot |
+| `t_unix_ms`, `time_utc` | Trigger time from the phone's clock at test start (empty if unknown) |
+| `uptime_ms` | Trigger time since boot |
+| `model`, `rider`, `stance`, `expected` | Model name and version, test settings |
+| `detected`, `score`, `confident`, `correct` | Top class, its score, `score >= threshold`, `detected == expected` (empty without an expected trick) |
+| `p_<label>` | Score of every class |
+| `peak_gyro_dps`, `peak_acc_g`, `trigger`, `dsp_ms`, `nn_ms` | Capture peaks, trigger source, inference times |
+
+The log lives on the dataset partition but is separate from the dataset: *Clear all* on
+the Dataset tab does not touch it, and the Test tab's buttons do not touch the dataset.
+When results of a model with different labels are saved, the old log is kept as
+`test_log.prev.csv`, and a new log is started.
+
 ## Architecture
 
 ```
@@ -385,8 +445,8 @@ The web app talks to the device over a single WebSocket at `/ws`. See
 
 | Direction | Messages |
 |---|---|
-| Browser → device | `session_start {rider, stance, trick, obstacle, unix_ms}`, `label {quality}`, `skip`, `undo`, `delete {id}`, `select_trick`, `set_thresholds`, `calibrate`, `label_add` / `label_remove` / `label_reorder` / `label_reset`, … |
-| Device → browser | `hello`, `state` (on every change + 2 s heartbeat), `live`, `capture`, `samples`, `info`, `labels`, `error` |
+| Browser → device | `session_start {rider, stance, trick, obstacle, unix_ms}`, `label {quality}`, `skip`, `undo`, `delete {id}`, `select_trick`, `set_thresholds`, `calibrate`, `label_add` / `label_remove` / `label_reorder` / `label_reset`, `test_start {rider, stance, expected, unix_ms}`, `test_stop`, `test_expect`, `test_log_clear`, `get_test`, … |
+| Device → browser | `hello` (incl. `model`), `state` (on every change + 2 s heartbeat, incl. `test`), `live`, `capture`, `samples`, `info`, `labels`, `test`, `test_capture`, `error` |
 
 ## Project structure
 
@@ -394,7 +454,8 @@ The web app talks to the device over a single WebSocket at `/ws`. See
 ├── main/                     Wiring: queues, init/start order, mDNS
 ├── components/
 │   ├── imu/                  MPU6050 driver, imu_task, ring buffer, trigger, captures, calibration
-│   ├── recorder/             recorder_task, state machine, label catalog, LittleFS store, PSRAM index
+│   ├── recorder/             recorder_task, state machine, label catalog, LittleFS store, index, test log
+│   ├── classifier/           Trick classifier: C API over the Edge Impulse library (ei_model/)
 │   ├── server/               Wi-Fi, HTTP server, OTA, WebSocket API, export
 │   │   └── webpage/          The phone web app (HTML/JS/CSS embedded in the firmware)
 │   ├── flash_storage/        NVS init + blob save/load

@@ -15,6 +15,7 @@
     <div class="brand">SkateSense</div>
     <nav class="tabs">
       <button class="tab-btn active" data-tab="record">Record</button>
+      <button class="tab-btn" data-tab="test">Test</button>
       <button class="tab-btn" data-tab="dataset">Dataset</button>
       <button class="tab-btn" data-tab="settings">Settings</button>
     </nav>
@@ -138,6 +139,101 @@
           <button id="btnUndo" class="btn small secondary">Undo last</button>
         </div>
         <div id="countsTable" class="table-wrap"></div>
+      </div>
+      </div><!-- /col -->
+     </div><!-- /cols -->
+    </section>
+
+    <!-- ===================== TEST (on-device model) ===================== -->
+    <!-- Like Record, but every capture is classified by the model on the board
+         and logged to flash with its time, instead of waiting for a label. -->
+    <section id="test" class="tab">
+     <div class="cols cols-record">
+      <div class="col">
+
+      <div id="testBanner" class="banner idle">
+        <div id="testStatusText" class="bn-title">TEST IDLE</div>
+        <div id="testStatusSub" class="bn-sub">Start a test to classify tricks on the board</div>
+      </div>
+
+      <div id="testResultCard" class="card test-result hidden">
+        <div class="row-between">
+          <h2>Detected</h2>
+          <span id="testResultTime" class="muted"></span>
+        </div>
+        <div id="testTop" class="test-top"></div>
+        <div id="testTopSub" class="muted"></div>
+        <div id="testBars" class="test-bars"></div>
+        <canvas id="testChart" class="chart preview"></canvas>
+      </div>
+
+      <div class="card">
+        <h2>Model test</h2>
+        <label for="testRider">Rider</label>
+        <input type="text" id="testRider" maxlength="31" autocomplete="off" placeholder="Name">
+        <label for="testExpected">Trick you are doing (optional, for accuracy)</label>
+        <select id="testExpected"></select>
+        <button id="btnTest" class="btn primary big">Start test</button>
+        <p id="testModelInfo" class="hint"></p>
+      </div>
+
+      <div class="card tune">
+        <h2>Detection threshold</h2>
+        <p class="hint">A capture is classified only when its peaks reach <b>both</b> values; weaker motion (moving the board by hand) is ignored. The trigger itself stays as set on the Record tab, so the window lines up like in the training data. Recorded tricks peaked at 12 g or more.</p>
+        <div class="grid2">
+          <div>
+            <label for="testGateAcc">Min. peak acc (g)</label>
+            <input type="number" id="testGateAcc" inputmode="decimal" step="0.5" min="0" max="16">
+          </div>
+          <div>
+            <label for="testGateGyro">Min. peak gyro (dps)</label>
+            <input type="number" id="testGateGyro" inputmode="numeric" step="50" min="0" max="2000">
+          </div>
+        </div>
+        <p id="testGateInfo" class="hint"></p>
+        <button id="btnTestGate" class="btn primary">Save threshold</button>
+      </div>
+      </div><!-- /col -->
+
+      <div class="col">
+
+      <div class="card">
+        <div class="row-between">
+          <h2>Results</h2>
+          <span id="testAccuracy" class="muted"></span>
+        </div>
+        <div class="table-wrap">
+          <table id="testTable" class="list results">
+            <thead><tr><th>#</th><th>Time</th><th>Detected</th><th class="num">Conf.</th><th>Expected</th>
+              <th class="num wide">Peak gyro</th><th class="num wide">Peak acc</th><th title="Saved to flash">Flash</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <p id="testEmpty" class="hint">No results yet. Start a test and do a trick: the board classifies it as soon as the capture ends (1.5 s after the trigger).</p>
+      </div>
+
+      <div class="card">
+        <h2>Saving results</h2>
+        <div class="stats">
+          <div><b id="testRamN">0</b><span>in RAM</span></div>
+          <div><b id="testUnsaved">0</b><span>not saved</span></div>
+          <div><b id="testLogRows">0</b><span>on flash</span></div>
+        </div>
+        <p id="testSaveHint" class="hint">Results are kept in RAM only: they are lost when the board restarts. Save them to flash to keep them (with date and time, expected trick and all class scores).</p>
+        <button id="btnTestSave" class="btn primary big">Save all to flash</button>
+        <div class="grid2">
+          <a id="btnTestLog" class="btn secondary" href="/api/test_log" download="skatesense-test-log.csv">Download CSV</a>
+          <button id="btnTestClear" class="btn secondary">Clear RAM&hellip;</button>
+        </div>
+        <button id="btnTestLogClear" class="btn danger">Delete flash log&hellip;</button>
+      </div>
+
+      <div class="card">
+        <div class="row-between">
+          <h2>Live</h2>
+          <span class="legend"><i class="lx"></i>X <i class="ly"></i>Y <i class="lz"></i>Z</span>
+        </div>
+        <canvas id="testLiveChart" class="chart live"></canvas>
       </div>
       </div><!-- /col -->
      </div><!-- /cols -->

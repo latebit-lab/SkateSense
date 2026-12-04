@@ -17,6 +17,35 @@ menu "SkateSense recorder"
             Upper bound for the PSRAM index (about 120 B per sample). The
             real limit is usually the LittleFS partition (~6.1 KB per sample).
 
+    config RECORDER_TEST_RAM_RESULTS
+        int "Model test: results kept in RAM"
+        range 30 2000
+        default 150
+        help
+            Test results are kept in RAM (about 180 B each) until "Save all
+            to flash" appends them to the test log. When the buffer is full,
+            the oldest result is dropped, saved or not. Results not saved
+            are lost on reboot.
+
+    config RECORDER_TEST_MIN_ACC_CG
+        int "Model test: default minimum peak |acc| (cg, 800 = 8 g)"
+        range 0 1600
+        default 800
+        help
+            In a model test, a capture is only classified when its peak
+            acceleration (|acc| over the 2.5 s window) reaches this value
+            and its peak rotation reaches RECORDER_TEST_MIN_GYRO_DPS.
+            Weaker captures are ignored, so moving the board by hand is not
+            reported as a trick. The trigger itself is unchanged, so the
+            window stays aligned like in the training data. Every recorded
+            trick so far peaked at 12 g or more (the sensor range is 16 g).
+            Adjustable in the web app (Test tab).
+
+    config RECORDER_TEST_MIN_GYRO_DPS
+        int "Model test: default minimum peak |gyro| (dps)"
+        range 0 2000
+        default 600
+
     comment "Label seeds: used only on first boot (or Dataset -> Labels -> Reset). Edit the lists in the web app."
 
     config RECORDER_DEFAULT_TRICKS

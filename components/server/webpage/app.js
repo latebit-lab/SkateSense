@@ -66,6 +66,10 @@ const app = {
   liveDirty: false,
   preview: null,         // { d: [...], trig }
   trim: null,            // { start, end } indices into preview.d, end exclusive; null = no trim
+  test: [],              // latest model test results, oldest first (see skate_api.h)
+  testCapture: null,     // { id, d, trig } capture of the latest test result
+  testLastId: 0,         // newest result id already shown (to flash new ones)
+  testLoaded: false,     // a "test" message arrived since the page loaded
 };
 const LIVE_POINTS = 250;   // 10 s at 25 Hz
 
@@ -140,7 +144,7 @@ function setConnected(on) {
   c.className = "conn " + (on ? "on" : "off");
   c.textContent = on ? "connected" : "offline";
   document.querySelectorAll("[data-needs-ws]").forEach(el => { el.disabled = !on; });
-  if (!on) renderBanner();
+  if (!on) { renderBanner(); renderTestBanner(); }
 }
 
 function handleMessage(m) {
@@ -152,6 +156,8 @@ function handleMessage(m) {
     case "capture": onCapture(m); break;
     case "samples": onSamples(m); break;
     case "sample_data": onSampleData(m); break;
+    case "test":    onTestResults(m.results || []); break;
+    case "test_capture": onTestCapture(m); break;
     case "info":    onInfo(m); break;
     case "error":   toast(m.msg, "error"); break;
     default: break;
@@ -186,7 +192,9 @@ function onHello(m) {
   }
   $("riderInput").maxLength = m.rider_max || 31;
   board3d.setScales(m.acc_lsb_per_g, m.gyro_lsb_per_dps, (m.live_decim || 8) / (m.rate || 200));
+  renderTestModel();
   // Tab data requested before the socket was open (page load, reconnect).
+  if (activeTab() === "test") send({ cmd: "get_test" });
   if (activeTab() === "settings") send({ cmd: "get_info" });
   if (activeTab() === "dataset") send({ cmd: "get_samples" });
 }
@@ -505,6 +513,7 @@ function onState(s) {
   $("btnCalibrate").textContent = s.calibrating ? "Calibrating... keep still" : "Calibrate";
 
   renderBanner();
+  renderTestState();
   renderLabelPanel();
   if (!prev || prev.rev !== s.rev || prev.total !== s.total || JSON.stringify(prev.counts) !== JSON.stringify(s.counts)) renderCounts();
   renderDatasetStats();
@@ -524,11 +533,13 @@ function renderBanner() {
   else if (!s.imu.ok) { b.className = "banner offline"; t.textContent = "NO IMU"; sub.textContent = "MPU6050 not found - check wiring (Settings > Device)"; }
   else if (s.state === "PENDING_LABEL") { b.className = "banner pending"; t.textContent = "CAPTURED"; sub.textContent = "Choose a label below"; }
   else if (s.state === "ARMED") { b.className = "banner armed"; t.textContent = "ARMED"; sub.textContent = `${pretty(s.trick)} - go!`; }
+  else if (s.state === "TESTING") { b.className = "banner idle"; t.textContent = "MODEL TEST"; sub.textContent = "A model test is running (Test tab) - stop it to record"; }
   else { b.className = "banner idle"; t.textContent = "IDLE"; sub.textContent = "Start a session to arm the trigger"; }
 
   const btn = $("btnSession");
   btn.textContent = s.session ? "Stop session" : "Start session";
   btn.className = "btn big " + (s.session ? "stop" : "primary");
+  btn.disabled = !s.session && s.state === "TESTING";
 }
 
 function renderLabelPanel() {
@@ -595,8 +606,9 @@ function onLive(rows) {
 // Live frames arrive ~5x per second, so a 10 Hz redraw is plenty (and,
 // unlike requestAnimationFrame, also runs in headless test browsers).
 setInterval(() => {
-  if (app.liveDirty && activeTab() === "record" && !document.hidden) {
-    drawChart($("liveChart"), app.live, { points: LIVE_POINTS });
+  const tab = activeTab();
+  if (app.liveDirty && (tab === "record" || tab === "test") && !document.hidden) {
+    drawChart($(tab === "test" ? "testLiveChart" : "liveChart"), app.live, { points: LIVE_POINTS });
     app.liveDirty = false;
   }
 }, 100);
@@ -825,6 +837,224 @@ $("b3dSpeed").addEventListener("click", () => {
 document.addEventListener("visibilitychange", update3dActive);
 setMount("");
 render3dButtons();
+
+// ======================================================================
+// Test tab: the trick classifier running on the board
+// ======================================================================
+
+$("btnTestLog").href = `${API_URL}/api/test_log`;
+$("testRider").value = LS.get("test_rider", LS.get("rider", ""));
+
+/** Model labels from hello.model, in the order of the result scores. */
+function modelLabels() {
+  return (app.hello && app.hello.model && app.hello.model.labels) || [];
+}
+
+function renderTestModel() {
+  const m = app.hello && app.hello.model;
+  const sel = $("testExpected");
+  const cur = sel.value || LS.get("test_expected", "");
+  const labels = modelLabels();
+  sel.innerHTML = `<option value="">Any (just detect)</option>` +
+    labels.map(n => `<option value="${esc(n)}">${esc(pretty(n))}</option>`).join("");
+  sel.value = labels.includes(cur) ? cur : "";
+  $("testModelInfo").textContent = !m ? "" : m.ok
+    ? `Model ${m.name} v${m.version}: ${labels.map(pretty).join(", ")}. Answers below ${Math.round(m.threshold * 100)} % are marked uncertain - the model has no "no trick" class, so it always names one of its tricks.`
+    : `The model on the board does not match the capture format - tests are disabled (see the boot log).`;
+}
+
+function testMeta() {
+  return {
+    rider: $("testRider").value.trim(),
+    stance: getStance(),               // the stance switch on the Record tab
+    expected: $("testExpected").value,
+  };
+}
+
+$("btnTest").addEventListener("click", () => {
+  const s = app.state;
+  if (s && s.state === "TESTING") { send({ cmd: "test_stop" }); return; }
+  const m = testMeta();
+  LS.set("test_rider", m.rider);
+  LS.set("test_expected", m.expected);
+  send(Object.assign({ cmd: "test_start", unix_ms: Date.now() }, m));
+});
+
+$("testExpected").addEventListener("change", () => {
+  LS.set("test_expected", $("testExpected").value);
+  if (app.state && app.state.state === "TESTING") send({ cmd: "test_expect", expected: $("testExpected").value });
+});
+
+$("testRider").addEventListener("change", () => {
+  const m = testMeta();
+  LS.set("test_rider", m.rider);
+  if (app.state && app.state.state === "TESTING") send(Object.assign({ cmd: "test_start", unix_ms: Date.now() }, m));
+});
+
+$("btnTestGate").addEventListener("click", () => {
+  const a = parseFloat($("testGateAcc").value), g = parseFloat($("testGateGyro").value);
+  const max = (app.hello && app.hello.model && app.hello.model.gate_max) || { acc_g: 16, gyro_dps: 2000 };
+  if (!(a >= 0 && a <= max.acc_g) || !(g >= 0 && g <= max.gyro_dps)) {
+    toast(`Acc 0-${max.acc_g} g, gyro 0-${max.gyro_dps} dps`, "warn");
+    return;
+  }
+  send({ cmd: "test_set_gate", min_acc_g: a, min_gyro_dps: g });
+});
+
+$("btnTestSave").addEventListener("click", () => send({ cmd: "test_save" }));
+
+$("btnTestClear").addEventListener("click", () => {
+  const t = (app.state && app.state.test) || {};
+  const msg = t.unsaved
+    ? `Clear the ${t.ram_n} results in RAM? ${t.unsaved} of them are NOT saved to flash and will be lost.`
+    : `Clear the ${t.ram_n || 0} results in RAM? (All of them are saved on flash.)`;
+  if (confirm(msg)) send({ cmd: "test_clear" });
+});
+
+$("btnTestLogClear").addEventListener("click", () => {
+  const s = app.state;
+  const rows = (s && s.test && s.test.log_rows) || 0;
+  if (confirm(`Delete the test log on flash (${rows} rows)? Download it first if you need it. Results in RAM stay.`)) send({ cmd: "test_log_clear" });
+});
+
+function renderTestBanner() {
+  const b = $("testBanner"), t = $("testStatusText"), sub = $("testStatusSub");
+  const s = app.state;
+  const online = ws && ws.readyState === WebSocket.OPEN;
+  if (!online || !s) {
+    b.className = "banner offline"; t.textContent = "OFFLINE"; sub.textContent = "Reconnecting...";
+    return;
+  }
+  const exp = s.test && s.test.expected;
+  if (s.calibrating) { b.className = "banner idle"; t.textContent = "CALIBRATING"; sub.textContent = "Keep the board flat and still"; }
+  else if (!s.imu.ok) { b.className = "banner offline"; t.textContent = "NO IMU"; sub.textContent = "MPU6050 not found - check wiring (Settings > Device)"; }
+  else if (s.test && !s.test.model_ok) { b.className = "banner offline"; t.textContent = "NO MODEL"; sub.textContent = "The model does not match the capture format"; }
+  else if (s.state === "TESTING") {
+    b.className = "banner armed"; t.textContent = "TESTING";
+    sub.textContent = (exp ? `${pretty(exp)} - go!` : "Do any trick - go!") +
+      (s.test.rejected ? ` (${s.test.rejected} weak ignored)` : "");
+  }
+  else if (s.session) { b.className = "banner idle"; t.textContent = "RECORDING"; sub.textContent = "A recording session is running (Record tab) - stop it to test"; }
+  else { b.className = "banner idle"; t.textContent = "TEST IDLE"; sub.textContent = "Start a test to classify tricks on the board"; }
+}
+
+function renderTestState() {
+  const s = app.state;
+  if (!s || !s.test) return;
+  const tst = s.test;
+  const testing = s.state === "TESTING";
+  renderTestBanner();
+
+  const btn = $("btnTest");
+  btn.textContent = testing ? "Stop test" : "Start test";
+  btn.className = "btn big " + (testing ? "stop" : "primary");
+  btn.disabled = !testing && (s.session || !tst.model_ok);
+
+  // Keep the fields in sync with the device while a test runs (another phone may change them).
+  if (testing) {
+    if (document.activeElement !== $("testExpected")) {
+      $("testExpected").value = modelLabels().includes(tst.expected) ? tst.expected : "";
+    }
+    if (document.activeElement !== $("testRider") && tst.rider) $("testRider").value = tst.rider;
+  }
+
+  // Detection threshold (do not overwrite while the user is typing)
+  if (tst.gate) {
+    if (document.activeElement !== $("testGateAcc")) $("testGateAcc").value = tst.gate.acc_g;
+    if (document.activeElement !== $("testGateGyro")) $("testGateGyro").value = tst.gate.gyro_dps;
+  }
+  const lr = tst.last_reject;
+  $("testGateInfo").textContent = lr
+    ? `Ignored in this test: ${tst.rejected}. Last one: ${lr.acc_g} g / ${lr.gyro_dps} dps (capture #${lr.seq}).`
+    : (testing ? "Nothing ignored yet in this test." : "");
+
+  $("testRamN").textContent = tst.ram_max ? `${tst.ram_n}/${tst.ram_max}` : tst.ram_n;
+  $("testUnsaved").textContent = tst.unsaved;
+  $("testLogRows").textContent = tst.log_rows;
+  const save = $("btnTestSave");
+  save.textContent = tst.unsaved ? `Save all to flash (${tst.unsaved})` : "All saved to flash";
+  save.disabled = !tst.unsaved;
+  $("btnTestClear").disabled = !tst.ram_n;
+  $("btnTestLogClear").disabled = !tst.log_rows;
+  let hint = tst.unsaved
+    ? `${tst.unsaved} result(s) only in RAM - lost when the board restarts. `
+    : (tst.ram_n ? "Everything in RAM is also on flash. " : "Results are kept in RAM until you save them to flash. ");
+  if (tst.dropped) hint += `RAM was full: ${tst.dropped} unsaved result(s) were dropped. `;
+  if (tst.log_bytes) hint += `Flash log: ${fmtBytes(tst.log_bytes)}.`;
+  $("testSaveHint").textContent = hint;
+  $("testAccuracy").textContent = tst.n_expected
+    ? `${tst.n_correct}/${tst.n_expected} correct (${Math.round((100 * tst.n_correct) / tst.n_expected)} %)`
+    : (tst.n ? `${tst.n} in this test` : "");
+}
+
+function onTestResults(results) {
+  const newest = results.length ? results[results.length - 1] : null;
+  const isNew = !!newest && app.testLoaded && newest.id > app.testLastId;
+  app.testLoaded = true;
+  app.test = results;
+  if (!newest) app.testCapture = null;
+  app.testLastId = newest ? newest.id : 0;
+  renderTestResult(isNew);
+  renderTestTable();
+}
+
+function onTestCapture(m) {
+  app.testCapture = { id: m.id, d: m.d, trig: m.trigger_index };
+  renderTestResult();
+}
+
+function fmtClock(r) {
+  if (r.t && r.t > 1e12) {
+    const d = new Date(r.t);
+    const p = n => String(n).padStart(2, "0");
+    return `${fmtTime(r.t)}:${p(d.getSeconds())}`;
+  }
+  return `+${Math.round(r.up / 1000)} s`;   // no browser clock at test start: time since boot
+}
+
+function renderTestResult(flash = false) {
+  const card = $("testResultCard");
+  const r = app.test.length ? app.test[app.test.length - 1] : null;
+  if (!r) { card.classList.add("hidden"); return; }
+  card.classList.remove("hidden");
+  card.classList.toggle("uncertain", !r.ok);
+
+  $("testTop").textContent = pretty(r.top) + (r.ok ? "" : "?");
+  let sub = `${Math.round(r.score * 100)} % confidence${r.ok ? "" : " - uncertain"}`;
+  if (r.exp) sub += r.exp === r.top ? " - matches the expected trick" : ` - expected ${pretty(r.exp)}`;
+  $("testTopSub").textContent = sub;
+  $("testResultTime").textContent = `#${r.id} - ${fmtClock(r)}`;
+
+  const labels = modelLabels();
+  $("testBars").innerHTML = (r.p || []).map((p, i) => {
+    const name = labels[i] || `#${i}`;
+    const pct = Math.round(p * 100);
+    return `<div class="test-bar ${name === r.top ? "top" : ""}"><span class="name">${esc(pretty(name))}</span>` +
+      `<span class="track"><span class="fill" style="width:${pct}%;display:block"></span></span><span class="pct">${pct} %</span></div>`;
+  }).join("");
+
+  if (app.testCapture && app.testCapture.id === r.id && activeTab() === "test") {
+    drawChart($("testChart"), app.testCapture.d, { trigger: app.testCapture.trig });
+  }
+  if (flash) {
+    card.classList.remove("flash"); void card.offsetWidth; card.classList.add("flash");
+    if (navigator.vibrate) navigator.vibrate(120);
+  }
+}
+
+function renderTestTable() {
+  const rows = [...app.test].reverse();
+  $("testEmpty").classList.toggle("hidden", rows.length > 0);
+  $("testTable").querySelector("tbody").innerHTML = rows.map(r => {
+    const cls = r.exp ? (r.exp === r.top ? "hit" : "miss") : (r.ok ? "" : "unsure");
+    return `<tr><td>${r.id}</td><td>${esc(fmtClock(r))}</td>` +
+      `<td class="${cls}">${esc(pretty(r.top))}${r.ok ? "" : "?"}</td>` +
+      `<td class="num">${Math.round(r.score * 100)} %</td>` +
+      `<td>${r.exp ? esc(pretty(r.exp)) : "-"}</td>` +
+      `<td class="num wide">${r.gyro}</td><td class="num wide">${r.acc} g</td>` +
+      `<td>${r.saved ? '<span class="saved-mark" title="Saved to flash">&#10003;</span>' : ""}</td></tr>`;
+  }).join("");
+}
 
 // ======================================================================
 // Dataset tab
@@ -1135,6 +1365,11 @@ document.querySelectorAll(".tab-btn").forEach(btn => btn.addEventListener("click
 // Fill a tab's fields from the device whenever the tab is opened
 function loadTabData(tab) {
   if (tab === "record") { app.liveDirty = true; renderLabelPanel(); }
+  else if (tab === "test") {
+    app.liveDirty = true;
+    renderTestResult();
+    if (ws && ws.readyState === WebSocket.OPEN) send({ cmd: "get_test" });
+  }
   else if (tab === "dataset") { if (ws && ws.readyState === WebSocket.OPEN) send({ cmd: "get_samples" }); }
   else if (tab === "settings") {
     loadNetworkConfig();
