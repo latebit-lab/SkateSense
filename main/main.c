@@ -94,8 +94,8 @@ void app_main(void)
 	const esp_app_desc_t *app = esp_app_get_description();
 	esp_chip_info_t chip;
 	esp_chip_info(&chip);
-	ESP_LOGI(TAG, "SkateSense %s (IDF %s), ESP32 rev %d.%d, %d cores",
-			app->version, esp_get_idf_version(), chip.revision / 100, chip.revision % 100, chip.cores);
+	ESP_LOGI(TAG, "SkateSense %s (IDF %s), %s rev %d.%d, %d cores",
+			app->version, esp_get_idf_version(), CONFIG_IDF_TARGET, chip.revision / 100, chip.revision % 100, chip.cores);
 	log_memory("boot");
 
 	s_main_task = xTaskGetCurrentTaskHandle();

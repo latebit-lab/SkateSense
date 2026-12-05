@@ -528,8 +528,8 @@ static void build_info(sb_t *sb)
 
 	sb_printf(sb, "{\"t\":\"info\",\"fw\":");
 	sb_json_str(sb, app->version);
-	sb_printf(sb, ",\"build\":\"%s %s\",\"idf\":\"%s\",\"chip\":\"ESP32 rev %d.%d, %d cores\",\"uptime_s\":%" PRId64,
-			  app->date, app->time, esp_get_idf_version(), chip.revision / 100, chip.revision % 100, chip.cores,
+	sb_printf(sb, ",\"build\":\"%s %s\",\"idf\":\"%s\",\"chip\":\"%s rev %d.%d, %d cores\",\"uptime_s\":%" PRId64,
+			  app->date, app->time, esp_get_idf_version(), CONFIG_IDF_TARGET, chip.revision / 100, chip.revision % 100, chip.cores,
 			  esp_timer_get_time() / 1000000);
 	sb_printf(sb, ",\"wifi_connected\":%s", wifi_app_is_connected() ? "true" : "false");
 	sb_ip(sb, "sta_ip", esp_netif_sta);

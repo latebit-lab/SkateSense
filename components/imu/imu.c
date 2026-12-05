@@ -44,7 +44,7 @@ static const char TAG[] = "imu";
 #define CALIB_TIMEOUT_MS		3000
 #define CALIB_MAX_GYRO_SPREAD	(20.0f * IMU_GYRO_LSB_PER_DPS)		// max-min per gyro axis
 #define CALIB_MAX_ACC_SPREAD	(0.15f * IMU_ACC_LSB_PER_G)			// max-min per accel axis
-#define CALIB_GRAVITY_TOL_G		0.15f
+#define CALIB_GRAVITY_TOL_G		0.40f		// cheap MPU6050 modules can have ~0.3 g of Z bias; the offset removes it
 
 _Static_assert(IMU_CAPTURE_LEN <= IMU_RING_LEN, "capture window must fit in the ring buffer");
 
