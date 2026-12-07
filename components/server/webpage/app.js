@@ -858,8 +858,7 @@ function renderTestModel() {
   sel.innerHTML = `<option value="">Any (just detect)</option>` +
     labels.map(n => `<option value="${esc(n)}">${esc(pretty(n))}</option>`).join("");
   sel.value = labels.includes(cur) ? cur : "";
-  $("testModelInfo").textContent = !m ? "" : m.ok
-    ? `Model ${m.name} v${m.version}: ${labels.map(pretty).join(", ")}. Answers below ${Math.round(m.threshold * 100)} % are marked uncertain - the model has no "no trick" class, so it always names one of its tricks.`
+  $("testModelInfo").textContent = !m || m.ok ? ""
     : `The model on the board does not match the capture format - tests are disabled (see the boot log).`;
 }
 

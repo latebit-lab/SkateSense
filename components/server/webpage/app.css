@@ -68,6 +68,7 @@ h3 { color: var(--accent); font-size: 1.05rem; margin-bottom: 8px; }
   margin: 8px 0 14px;
   line-height: 1.5;
 }
+.hint:empty { display: none; }
 .muted { color: var(--muted); font-size: 0.95rem; }
 .hidden { display: none !important; }
 code { background: var(--panel); padding: 0 5px; border-radius: 6px; }
