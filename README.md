@@ -8,6 +8,10 @@ Stick an ESP32 and an MPU6050 under your deck, label tricks from your phone at t
 skatepark, and export a clean dataset for training a trick classifier. Then flash the
 trained model back to the board and test it on real tricks.
 
+SkateSense was built to train **IMPO**, an on-device skateboard trick recognition model
+([Edge Impulse project](https://studio.edgeimpulse.com/studio/1182827)).
+It works just as well for your own TinyML projects.
+
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 [![ESP-IDF v6.1](https://img.shields.io/badge/ESP--IDF-v6.1-red.svg)](https://docs.espressif.com/projects/esp-idf/)
 [![Target: ESP32](https://img.shields.io/badge/target-ESP32--WROVER-green.svg)](#hardware)
