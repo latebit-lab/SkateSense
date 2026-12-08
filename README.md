@@ -53,12 +53,8 @@ all you need at the skatepark is a phone hotspot and a USB power bank.
 
 <table>
 <tr>
-<td width="50%" align="center"><img src="docs/media/live-3d.gif" alt="Moving the sensor by hand while the 3D board in the web app follows it live"><br><b>Live 3D view</b>: the board on screen follows the sensor</td>
 <td width="50%" align="center"><img src="docs/media/capture-label.gif" alt="An Impossible is captured automatically and labelled Clean with one tap"><br><b>Capture and label</b>: the trick is caught on its own, one tap labels it</td>
-</tr>
-<tr>
 <td width="50%" align="center"><img src="docs/media/dataset-replay.gif" alt="The dataset list with a 3D replay of a recorded trick"><br><b>Dataset</b>: every sample with a 3D replay of the board</td>
-<td width="50%" align="center"><img src="docs/media/compare.gif" alt="Two attempts of the same trick compared side by side in 3D"><br><b>Compare</b>: two attempts side by side</td>
 </tr>
 </table>
 
