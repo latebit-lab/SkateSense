@@ -2,10 +2,11 @@
 
 # SkateSense
 
-**An open-source IMU data logger for skateboard trick recognition.**
+**An open-source tool for building skateboard trick datasets and testing trick recognition models on the board.**
 
 Stick an ESP32 and an MPU6050 under your deck, label tricks from your phone at the
-skatepark, and export a clean dataset for training a trick classifier.
+skatepark, and export a clean dataset for training a trick classifier. Then flash the
+trained model back to the board and test it on real tricks.
 
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 [![ESP-IDF v6.1](https://img.shields.io/badge/ESP--IDF-v6.1-red.svg)](https://docs.espressif.com/projects/esp-idf/)
@@ -19,6 +20,7 @@ skatepark, and export a clean dataset for training a trick classifier.
 ## Table of contents
 
 - [Overview](#overview)
+- [See it in action](#see-it-in-action)
 - [Features](#features)
 - [Hardware](#hardware)
 - [Getting started](#getting-started)
@@ -42,6 +44,19 @@ whole dataset as one JSON file and convert it to CSVs ready for
 
 Everything runs on the board: the firmware hosts an offline web app over Wi-Fi, so
 all you need at the skatepark is a phone hotspot and a USB power bank.
+
+## See it in action
+
+<table>
+<tr>
+<td width="50%" align="center"><img src="docs/media/live-3d.gif" alt="Moving the sensor by hand while the 3D board in the web app follows it live"><br><b>Live 3D view</b>: the board on screen follows the sensor</td>
+<td width="50%" align="center"><img src="docs/media/capture-label.gif" alt="An Impossible is captured automatically and labelled Clean with one tap"><br><b>Capture and label</b>: the trick is caught on its own, one tap labels it</td>
+</tr>
+<tr>
+<td width="50%" align="center"><img src="docs/media/dataset-replay.gif" alt="The dataset list with a 3D replay of a recorded trick"><br><b>Dataset</b>: every sample with a 3D replay of the board</td>
+<td width="50%" align="center"><img src="docs/media/compare.gif" alt="Two attempts of the same trick compared side by side in 3D"><br><b>Compare</b>: two attempts side by side</td>
+</tr>
+</table>
 
 ## Features
 
