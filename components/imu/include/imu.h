@@ -1,7 +1,7 @@
 /*
  * imu.h
  *
- * IMU module: owns the MPU6050, the 3 s sample ring buffer and the capture
+ * IMU module: owns the IMU sensor (MPU6050 or LSM6DSV32X, see imu_sensor.h), the 3 s sample ring buffer and the capture
  * trigger. imu_task (core 1, see tasks_common.h) is the *producer* side of
  * the capture pipeline:
  *
@@ -25,6 +25,7 @@
 #include "esp_err.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "sdkconfig.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -38,20 +39,36 @@ extern "C" {
 #define IMU_CAPTURE_POST		300		// 1.5 s from the trigger sample on (inclusive)
 #define IMU_CAPTURE_LEN			(IMU_CAPTURE_PRE + IMU_CAPTURE_POST)	// 500 samples, 2.5 s
 
-// Sensor full-scale settings (fixed: +-16 g, +-2000 dps)
-#define IMU_ACC_LSB_PER_G		2048.0f
-#define IMU_GYRO_LSB_PER_DPS	16.4f
+// Sensor full-scale settings, fixed per sensor (menuconfig: SkateSense IMU -> IMU sensor).
+// Samples stay raw int16 LSB everywhere; these constants convert them, and the
+// dataset export publishes them so every file carries its own scale.
+#define IMU_STANDARD_GRAVITY	9.80665
+#if CONFIG_IMU_SENSOR_LSM6DSV32X
+#define IMU_SENSOR_NAME			"LSM6DSV32X"
+#define IMU_SENSOR_WHO_AM_I		0x70
+#define IMU_ACC_LSB_PER_G		(1000.0f / 0.976f)	// +-32 g: 0.976 mg/LSB (DS13511 table 3)
+#define IMU_GYRO_LSB_PER_DPS	(1000.0f / 140.0f)	// +-4000 dps: 140 mdps/LSB
+#define IMU_ACC_RANGE_G			32
+#define IMU_GYRO_RANGE_DPS		4000
+#define IMU_ACC_SCALE_TO_MS2	(IMU_STANDARD_GRAVITY * 0.000976)	// raw LSB -> m/s^2
+#define IMU_GYRO_SCALE_TO_DPS	(0.140)								// raw LSB -> deg/s
+#else
+#define IMU_SENSOR_NAME			"MPU6050"
+#define IMU_SENSOR_WHO_AM_I		0x68
+#define IMU_ACC_LSB_PER_G		2048.0f		// +-16 g
+#define IMU_GYRO_LSB_PER_DPS	16.4f		// +-2000 dps
 #define IMU_ACC_RANGE_G			16
 #define IMU_GYRO_RANGE_DPS		2000
-#define IMU_STANDARD_GRAVITY	9.80665
 #define IMU_ACC_SCALE_TO_MS2	(IMU_STANDARD_GRAVITY / 2048.0)	// raw LSB -> m/s^2
 #define IMU_GYRO_SCALE_TO_DPS	(1.0 / 16.4)					// raw LSB -> deg/s
+#endif
 
-// Runtime threshold limits (validated by imu_set_thresholds)
+// Runtime threshold limits (validated by imu_set_thresholds); the maxima stay
+// just below full scale, so a trigger can never need a saturated reading.
 #define IMU_GYRO_THR_MIN_DPS	50.0f
-#define IMU_GYRO_THR_MAX_DPS	1900.0f
+#define IMU_GYRO_THR_MAX_DPS	(IMU_GYRO_RANGE_DPS * 0.95f)
 #define IMU_ACC_THR_MIN_G		0.5f
-#define IMU_ACC_THR_MAX_G		14.0f
+#define IMU_ACC_THR_MAX_G		(IMU_ACC_RANGE_G - 2.0f)
 #define IMU_HOLD_MAX_MS			100
 
 /** One sample, calibration offsets applied, raw sensor units (int16 LSB). */
@@ -124,7 +141,7 @@ typedef struct {
 
 /**
  * Loads thresholds and calibration from NVS (Kconfig defaults otherwise),
- * creates the I2C bus and configures the MPU6050. Requires nvs_init_storage().
+ * creates the I2C bus and configures the sensor. Requires nvs_init_storage().
  * @return ESP_OK, or the I2C/sensor error (the rest of the firmware can still
  *         run; imu_get_stats() then reports present = false).
  */

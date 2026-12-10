@@ -1,10 +1,19 @@
 /*
  * mpu6050.c
  *
- * MPU6050 register driver (driver/i2c_master.h). See mpu6050.h.
+ * InvenSense MPU6050 driver for the imu_sensor.h interface (selected with
+ * CONFIG_IMU_SENSOR_MPU6050), on the ESP-IDF i2c_master API. Configures the
+ * sensor for SkateSense: 200 Hz output (1 kHz / (1 + SMPLRT_DIV 4), DLPF on),
+ * DLPF_CFG 2 (gyro 98 Hz / accel 94 Hz), gyro +-2000 dps, accel +-16 g,
+ * accel+gyro into the FIFO (12 bytes per frame: ax ay az gx gy gz,
+ * big-endian int16) and a 50 us data-ready pulse on INT.
  */
 
-#include "mpu6050.h"
+#include "sdkconfig.h"
+
+#if CONFIG_IMU_SENSOR_MPU6050
+
+#include "imu_sensor.h"
 
 #include "driver/i2c_master.h"
 #include "esp_check.h"
@@ -45,6 +54,10 @@ static const char TAG[] = "mpu6050";
 #define USER_CTRL_FIFO_RESET	0x04
 
 #define MPU6050_WHO_AM_I_VALUE	0x68
+#define FIFO_FRAME_BYTES		12
+#define FIFO_SIZE_BYTES			1024
+
+_Static_assert(MPU6050_WHO_AM_I_VALUE == IMU_SENSOR_WHO_AM_I, "imu.h and driver disagree");
 #define I2C_TIMEOUT_MS			50
 
 static i2c_master_bus_handle_t s_bus;
@@ -61,7 +74,7 @@ static esp_err_t read_regs(uint8_t reg, uint8_t *out, size_t len)
 	return i2c_master_transmit_receive(s_dev, &reg, 1, out, len, I2C_TIMEOUT_MS);
 }
 
-esp_err_t mpu6050_open(int port, int sda_gpio, int scl_gpio, uint16_t addr, uint32_t scl_hz)
+esp_err_t imu_sensor_open(int port, int sda_gpio, int scl_gpio, uint16_t addr, uint32_t scl_hz)
 {
 	const i2c_master_bus_config_t bus_cfg = {
 		.i2c_port = port,
@@ -89,7 +102,7 @@ esp_err_t mpu6050_open(int port, int sda_gpio, int scl_gpio, uint16_t addr, uint
 	return ESP_OK;
 }
 
-esp_err_t mpu6050_configure(uint8_t *who_am_i)
+esp_err_t imu_sensor_configure(uint8_t *who_am_i)
 {
 	ESP_RETURN_ON_ERROR(write_reg(REG_PWR_MGMT_1, PWR_MGMT_1_DEVICE_RESET), TAG, "reset");
 	vTaskDelay(pdMS_TO_TICKS(100));
@@ -115,34 +128,56 @@ esp_err_t mpu6050_configure(uint8_t *who_am_i)
 	ESP_RETURN_ON_ERROR(write_reg(REG_ACCEL_CONFIG, ACCEL_CONFIG_16G), TAG, "accel range");
 	ESP_RETURN_ON_ERROR(write_reg(REG_INT_PIN_CFG, INT_PIN_CFG_PULSE), TAG, "INT pin");
 	ESP_RETURN_ON_ERROR(write_reg(REG_FIFO_EN, FIFO_EN_ACCEL_GYRO), TAG, "FIFO_EN");
-	ESP_RETURN_ON_ERROR(mpu6050_fifo_reset(), TAG, "FIFO reset");
+	ESP_RETURN_ON_ERROR(imu_sensor_fifo_reset(), TAG, "FIFO reset");
 	ESP_RETURN_ON_ERROR(write_reg(REG_INT_ENABLE, INT_ENABLE_DATA_RDY), TAG, "INT enable");
 
 	ESP_LOGI(TAG, "Configured: 200 Hz, DLPF 98 Hz, +-2000 dps, +-16 g, FIFO accel+gyro");
 	return ESP_OK;
 }
 
-esp_err_t mpu6050_fifo_count(uint16_t *count)
+esp_err_t imu_sensor_fifo_status(uint32_t *samples, bool *overflow)
 {
 	uint8_t buf[2];
 	esp_err_t err = read_regs(REG_FIFO_COUNTH, buf, sizeof(buf));
-	if (err == ESP_OK)
+	if (err != ESP_OK)
 	{
-		*count = (uint16_t)((buf[0] << 8) | buf[1]);
+		return err;
 	}
-	return err;
+	const uint16_t count = (uint16_t)((buf[0] << 8) | buf[1]);
+	// The MPU overwrites old data when full, which breaks frame alignment.
+	*overflow = count >= FIFO_SIZE_BYTES - FIFO_FRAME_BYTES;
+	*samples = count / FIFO_FRAME_BYTES;
+	return ESP_OK;
 }
 
-esp_err_t mpu6050_fifo_read(uint8_t *buf, size_t len)
+esp_err_t imu_sensor_fifo_read(imu_sample_t *out, uint32_t max, uint32_t *got)
 {
+	static uint8_t buf[IMU_SENSOR_READ_MAX_SAMPLES * FIFO_FRAME_BYTES];
+	*got = 0;
+	if (max > IMU_SENSOR_READ_MAX_SAMPLES)
+	{
+		max = IMU_SENSOR_READ_MAX_SAMPLES;
+	}
 	// Burst reads of FIFO_R_W keep returning consecutive FIFO bytes.
-	return read_regs(REG_FIFO_R_W, buf, len);
+	ESP_RETURN_ON_ERROR(read_regs(REG_FIFO_R_W, buf, max * FIFO_FRAME_BYTES), TAG, "FIFO read");
+	for (uint32_t k = 0; k < max; k++)
+	{
+		const uint8_t *f = &buf[k * FIFO_FRAME_BYTES];
+		for (int i = 0; i < IMU_AXES; i++)
+		{
+			out[k].v[i] = (int16_t)((f[2 * i] << 8) | f[2 * i + 1]);	// big-endian
+		}
+	}
+	*got = max;
+	return ESP_OK;
 }
 
-esp_err_t mpu6050_fifo_reset(void)
+esp_err_t imu_sensor_fifo_reset(void)
 {
 	ESP_RETURN_ON_ERROR(write_reg(REG_USER_CTRL, 0x00), TAG, "FIFO off");
 	ESP_RETURN_ON_ERROR(write_reg(REG_USER_CTRL, USER_CTRL_FIFO_RESET), TAG, "FIFO reset");
 	ESP_RETURN_ON_ERROR(write_reg(REG_USER_CTRL, USER_CTRL_FIFO_EN), TAG, "FIFO on");
 	return ESP_OK;
 }
+
+#endif /* CONFIG_IMU_SENSOR_MPU6050 */

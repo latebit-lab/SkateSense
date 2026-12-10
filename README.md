@@ -4,7 +4,7 @@
 
 **An open-source tool for building skateboard trick datasets and testing trick recognition models on the board.**
 
-Stick an ESP32 and an MPU6050 under your deck, label tricks from your phone at the
+Stick an ESP32 and an MPU6050 (or, experimentally, an LSM6DSV32X) under your deck, label tricks from your phone at the
 skatepark, and export a clean dataset for training a trick classifier. Then flash the
 trained model back to the board and test it on real tricks.
 
@@ -61,7 +61,8 @@ all you need at the skatepark is a phone hotspot and a USB power bank.
 ## Features
 
 - **200 Hz, 6-axis IMU capture:** MPU6050 at ±16 g / ±2000 dps (DLPF 98 Hz), read from its
-  FIFO on data-ready interrupts.
+  FIFO on data-ready interrupts. An LSM6DSV32X driver (±32 g / ±4000 dps) can be selected
+  in menuconfig: **experimental, not tested on hardware yet**, see [IMU sensor](#imu-sensor-mpu6050-or-lsm6dsv32x).
 - **Automatic trigger:** gyro or acceleration threshold with a minimum duration and a
   refractory period. Each capture holds 1.0 s before and 1.5 s after the trigger (500 samples).
 - **Phone web app:** live chart, 3D board view, capture preview with trimming,
@@ -98,7 +99,7 @@ all you need at the skatepark is a phone hotspot and a USB power bank.
 | AD0 | GND → address `0x68` | 3V3 → `0x69`, set `IMU_I2C_ADDRESS` |
 | XDA, XCL | not connected | |
 
-Change the pins with `idf.py menuconfig` → *SkateSense IMU (MPU6050)*.
+Change the pins with `idf.py menuconfig` → *SkateSense IMU*.
 
 > [!WARNING]
 > - Do not use GPIO 6–11 (SPI flash) or GPIO 16/17 (PSRAM on WROVER).
@@ -131,6 +132,58 @@ To run the firmware, open the jumper and replug USB again. On the single-core C3
 shares core 0 with Wi-Fi, and the large buffers come from internal RAM.
 
 Always mount the sensor in the same orientation, and recalibrate after remounting.
+
+### IMU sensor: MPU6050 or LSM6DSV32X
+
+`idf.py menuconfig` → *SkateSense IMU* → **IMU sensor** selects the driver that is compiled in:
+
+| | MPU6050 (default) | LSM6DSV32X |
+|---|---|---|
+| Status | **Tested**, the sensor the dataset and the IMPO model were recorded with | **Experimental: compiled, not yet run on hardware** |
+| Range | ±16 g / ±2000 dps | ±32 g / ±4000 dps |
+| Resolution | 0.49 mg / 0.061 dps per LSB | 0.98 mg / 0.14 dps per LSB |
+| Output rate, filter | 200 Hz, DLPF 98 Hz (gyro) / 94 Hz (accel) | 200 Hz (high-accuracy ODR mode), gyro LPF ~96 Hz, accel ODR/2 = 100 Hz |
+| I²C address | `0x68` (AD0 low) / `0x69` | `0x6A` (SA0 low) / `0x6B` |
+| Typical hardware | GY-521 breakout, ESP32-C3 board with an on-board MPU6050 | IMPO Tracker PCB (riser pad, in development), ST breakout boards |
+
+The MPU6050 stays the default and remains fully supported: it is cheap, it is on most
+breakout boards, and every existing dataset was recorded with it.
+
+**Why the LSM6DSV32X is offered.** Skateboard tricks push the MPU6050 to the end of its range.
+In the 156 tricks recorded for IMPO so far (ollie, kickflip, varial kickflip, hospital flip,
+impossible), the vector magnitude peaked at a median of 18 g and 1460 dps and reached 24 g and
+2420 dps on the hardest captures. On 5 % of the captures at least one accelerometer axis hit
+±16 g, and on 8 % a gyro axis hit ±2000 dps, mostly varial kickflips, the fastest rotations.
+A clipped sample loses exactly the peak that separates similar tricks. The LSM6DSV32X has twice
+the range on both sensors, so the same tricks use roughly 60–75 % of its scale. It is also a
+current, widely stocked part, while the MPU6050 is an old design with many clones on the
+market. Its built-in machine-learning core could later wake the ESP32 only when a trick
+starts, which matters for a battery-powered board (not used by this firmware yet).
+
+**Status: waiting for hardware.** The driver (`components/imu/lsm6dsv32x.c`) follows the
+datasheet (ST DS13511 rev 2) and builds (checked for `esp32c3`), but nobody has run it on a
+sensor yet. It will be tested on the IMPO Tracker PCB. Until then, treat captures from it as
+unverified. On the first board, check that:
+
+- the log shows `WHO_AM_I = 0x70` and the sensor configures without errors;
+- *Settings → Device → IMU stats* counts about 200 samples per second (the FIFO batch rate
+  is assumed to follow the 200 Hz high-accuracy ODR) with no FIFO overflows;
+- after calibration |g| is about 1.0 (scale factors) and the mount axis is detected;
+- INT1 pulses on every sample (otherwise set `IMU_INT_GPIO` to `-1` and the FIFO is polled);
+- the axis directions match what the converter and the model expect (the chip's axes differ
+  from the MPU6050's, so the mount orientation may need a new calibration and the
+  `--mirror-goofy` axis assumptions a check).
+
+**Wiring (I²C).** VDD and VDDIO to 3V3, each with a 100 nF capacitor at the pin; GND; SDA,
+SCL with 2.2–10 kΩ pull-ups; INT1 → `IMU_INT_GPIO`; CS → VDDIO (selects I²C); SDO/SA0 → GND
+(`0x6A`); SDx and SCx → GND (the analog hub/Qvar is not used); INT2, OCS_Aux and SDO_Aux not
+connected.
+
+**Datasets are not interchangeable.** Every export records `imu_model` and its own scale
+factors and ranges, and the converter writes physical units, so files from both sensors
+convert correctly. A model trained on MPU6050 data will still not transfer reliably: the
+filters, noise and clipping differ. Record a new dataset with the LSM6DSV32X, and do not mix
+both sensors in one training set.
 
 ## Getting started
 
@@ -264,7 +317,7 @@ gyro threshold first.
 ```json
 {
   "version": 1, "fw": "0.3.0", "sample_rate_hz": 200,
-  "axes": ["accX", "accY", "accZ", "gyrX", "gyrY", "gyrZ"],
+  "axes": ["accX", "accY", "accZ", "gyrX", "gyrY", "gyrZ"], "imu_model": "MPU6050",
   "acc_scale_to_ms2": 0.00478840332031, "gyro_scale_to_dps": 0.0609756097561,
   "acc_range_g": 16, "gyro_range_dps": 2000,
   "window": { "pre_samples": 200, "post_samples": 300 },
@@ -281,7 +334,9 @@ gyro threshold first.
 ```
 
 `data` holds raw int16 sensor units with the calibration offsets already subtracted.
-Multiply by the scale factors to get m/s² and °/s. `t_unix_ms` comes from the phone's clock
+Multiply by the scale factors to get m/s² and °/s. Scale factors and ranges depend on the
+sensor (`imu_model`, see [IMU sensor](#imu-sensor-mpu6050-or-lsm6dsv32x)); exports from older
+firmware have no `imu_model` and come from an MPU6050. `t_unix_ms` comes from the phone's clock
 at session start.
 
 ### 2. Convert to CSV
@@ -387,7 +442,7 @@ When results of a model with different labels are saved, the old log is kept as
 
 ```
                  core 1                                    core 0
- MPU6050 ──INT──► imu_task (prio 12)
+ IMU ──────INT──► imu_task (prio 12)
   (I2C 400k,      │ FIFO drain, offsets, 3 s ring (600 samples, internal RAM)
    FIFO)          │ trigger: |gyro| > thr  OR  ||acc|-1g| > thr, 1.5 s refractory
                   │ on trigger (only when ARMED): +1.5 s, copy 1.0 s pre + 1.5 s post
@@ -468,7 +523,7 @@ The web app talks to the device over a single WebSocket at `/ws`. See
 ```
 ├── main/                     Wiring: queues, init/start order, mDNS
 ├── components/
-│   ├── imu/                  MPU6050 driver, imu_task, ring buffer, trigger, captures, calibration
+│   ├── imu/                  Sensor drivers (MPU6050, LSM6DSV32X), imu_task, ring buffer, trigger, captures, calibration
 │   ├── recorder/             recorder_task, state machine, label catalog, LittleFS store, index, test log
 │   ├── classifier/           Trick classifier: C API over the Edge Impulse library (ei_model/)
 │   ├── server/               Wi-Fi, HTTP server, OTA, WebSocket API, export

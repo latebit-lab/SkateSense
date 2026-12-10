@@ -29,6 +29,7 @@ menu "SkateSense recorder"
 
     config RECORDER_TEST_MIN_ACC_CG
         int "Model test: default minimum peak |acc| (cg, 800 = 8 g)"
+        range 0 3200 if IMU_SENSOR_LSM6DSV32X
         range 0 1600
         default 800
         help
@@ -38,11 +39,13 @@ menu "SkateSense recorder"
             Weaker captures are ignored, so moving the board by hand is not
             reported as a trick. The trigger itself is unchanged, so the
             window stays aligned like in the training data. Every recorded
-            trick so far peaked at 12 g or more (the sensor range is 16 g).
+            trick so far peaked at 12 g or more (MPU6050 range 16 g,
+            LSM6DSV32X 32 g).
             Adjustable in the web app (Test tab).
 
     config RECORDER_TEST_MIN_GYRO_DPS
         int "Model test: default minimum peak |gyro| (dps)"
+        range 0 4000 if IMU_SENSOR_LSM6DSV32X
         range 0 2000
         default 600
 

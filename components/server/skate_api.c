@@ -213,11 +213,12 @@ static void build_hello(sb_t *sb)
 	sb_printf(sb, "{\"t\":\"hello\",\"fw\":");
 	sb_json_str(sb, app->version);
 	sb_printf(sb, ",\"rate\":%d,\"live_decim\":%d,\"capture_len\":%d,\"trigger_index\":%d,"
-				  "\"acc_lsb_per_g\":%.1f,\"gyro_lsb_per_dps\":%.1f,\"auto_skip_s\":%d,"
+				  "\"imu_model\":\"%s\",\"acc_range_g\":%d,\"gyro_range_dps\":%d,"
+				  "\"acc_lsb_per_g\":%.4f,\"gyro_lsb_per_dps\":%.4f,\"auto_skip_s\":%d,"
 				  "\"label_name_max\":%d,\"labels_max\":%d,\"rider_max\":%d,"
 				  "\"thr_limits\":{\"gyro\":[%.0f,%.0f],\"acc\":[%.1f,%.1f],\"hold\":[0,%d]},\"labels\":",
 			  IMU_SAMPLE_RATE_HZ, CONFIG_IMU_LIVE_DECIMATION, IMU_CAPTURE_LEN, IMU_CAPTURE_PRE,
-			  IMU_ACC_LSB_PER_G, IMU_GYRO_LSB_PER_DPS, CONFIG_RECORDER_AUTO_SKIP_S,
+			  IMU_SENSOR_NAME, IMU_ACC_RANGE_G, IMU_GYRO_RANGE_DPS, IMU_ACC_LSB_PER_G, IMU_GYRO_LSB_PER_DPS, CONFIG_RECORDER_AUTO_SKIP_S,
 			  LABEL_NAME_MAX - 1, LABELS_MAX_PER_CAT, REC_RIDER_MAX - 1,
 			  IMU_GYRO_THR_MIN_DPS, IMU_GYRO_THR_MAX_DPS, IMU_ACC_THR_MIN_G, IMU_ACC_THR_MAX_G, IMU_HOLD_MAX_MS);
 	sb_labels_obj(sb);
@@ -543,11 +544,11 @@ static void build_info(sb_t *sb)
 			  (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
 			  (unsigned)heap_caps_get_total_size(MALLOC_CAP_SPIRAM),
 			  (unsigned)st.fs_total_bytes, (unsigned)st.fs_used_bytes, (unsigned)st.file_bytes);
-	sb_printf(sb, ",\"imu\":{\"present\":%s,\"who_am_i\":\"0x%02x\",\"samples\":%" PRIu32 ",\"fifo_overflows\":%" PRIu32
+	sb_printf(sb, ",\"imu\":{\"model\":\"%s\",\"present\":%s,\"who_am_i\":\"0x%02x\",\"samples\":%" PRIu32 ",\"fifo_overflows\":%" PRIu32
 				  ",\"i2c_errors\":%" PRIu32 ",\"triggers\":%" PRIu32 ",\"triggers_ignored\":%" PRIu32
 				  ",\"captures\":%" PRIu32 ",\"capture_drops\":%" PRIu32 ",\"live_drops\":%" PRIu32
 				  ",\"pins\":\"SDA %d, SCL %d, INT %d\"}",
-			  imu.present ? "true" : "false", imu.who_am_i, imu.samples, imu.fifo_overflows, imu.i2c_errors,
+			  IMU_SENSOR_NAME, imu.present ? "true" : "false", imu.who_am_i, imu.samples, imu.fifo_overflows, imu.i2c_errors,
 			  imu.triggers, imu.triggers_ignored, imu.captures, imu.capture_drops, imu.live_drops,
 			  CONFIG_IMU_I2C_SDA_GPIO, CONFIG_IMU_I2C_SCL_GPIO, CONFIG_IMU_INT_GPIO);
 	sb_printf(sb, ",\"calib\":{\"valid\":%s,\"mount\":\"%s\",\"acc_off\":[%d,%d,%d],\"gyro_off\":[%d,%d,%d]}",
@@ -1243,6 +1244,7 @@ static esp_err_t export_handler(httpd_req_t *req)
 	out_printf(&o, "{\"version\":1,\"fw\":\"%s\",\"sample_rate_hz\":%d,"
 				   "\"axes\":[\"accX\",\"accY\",\"accZ\",\"gyrX\",\"gyrY\",\"gyrZ\"],",
 			   app->version, IMU_SAMPLE_RATE_HZ);
+	out_printf(&o, "\"imu_model\":\"%s\",", IMU_SENSOR_NAME);
 	out_printf(&o, "\"acc_scale_to_ms2\":%.12g,\"gyro_scale_to_dps\":%.12g,\"acc_range_g\":%d,\"gyro_range_dps\":%d,",
 			   IMU_ACC_SCALE_TO_MS2, IMU_GYRO_SCALE_TO_DPS, IMU_ACC_RANGE_G, IMU_GYRO_RANGE_DPS);
 	out_printf(&o, "\"window\":{\"pre_samples\":%d,\"post_samples\":%d},", IMU_CAPTURE_PRE, IMU_CAPTURE_POST);

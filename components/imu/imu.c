@@ -1,9 +1,10 @@
 /*
  * imu.c
  *
- * imu_task: woken by the MPU6050 data-ready interrupt (or a CONFIG_IMU_POLL_MS
+ * imu_task: woken by the sensor data-ready interrupt (or a CONFIG_IMU_POLL_MS
  * timeout), it drains the sensor FIFO, so a flash write that stalls the CPUs
- * for a few tens of ms loses no samples (the FIFO holds 425 ms). Each
+ * for a few tens of ms loses no samples (the MPU6050 FIFO holds 425 ms). The
+ * sensor itself sits behind imu_sensor.h (MPU6050 or LSM6DSV32X). Each
  * sample is offset-corrected, appended to the ring buffer, decimated into
  * the live queue and checked against the trigger thresholds. 1.5 s after
  * a trigger, the 2.5 s window is copied into a PSRAM capture_t and handed
@@ -24,7 +25,7 @@
 #include "freertos/task.h"
 #include "sdkconfig.h"
 
-#include "mpu6050.h"
+#include "imu_sensor.h"
 #include "nvs_utils.h"
 #include "mem_common.h"
 #include "tasks_common.h"
@@ -36,7 +37,6 @@ static const char TAG[] = "imu";
 #define NVS_KEY_IMU_THRESH		"imu_thresh"
 
 #define REFRACTORY_SAMPLES		((CONFIG_IMU_REFRACTORY_MS * IMU_SAMPLE_RATE_HZ) / 1000)
-#define FIFO_READ_MAX_FRAMES	20		// 240 bytes per I2C burst
 #define I2C_ERROR_LOG_EVERY		50
 
 // Calibration: 1 s average with stillness checks
@@ -278,23 +278,19 @@ static void emit_capture(void)
 // Per-sample pipeline
 // ---------------------------------------------------------------------------
 
-static void process_frame(const uint8_t *frame, int64_t t_us, const runtime_cfg_t *cfg)
+static void process_sample(const imu_sample_t *raw, int64_t t_us, const runtime_cfg_t *cfg)
 {
-	imu_sample_t raw, s;
-	for (int i = 0; i < IMU_AXES; i++)
-	{
-		raw.v[i] = (int16_t)((frame[2 * i] << 8) | frame[2 * i + 1]);	// FIFO data is big-endian
-	}
+	imu_sample_t s;
 
 	if (s_calib.active)
 	{
-		calib_add(&raw);
+		calib_add(raw);
 	}
 
 	for (int i = 0; i < 3; i++)
 	{
-		s.v[i] = sat16((int32_t)raw.v[i] - (cfg->cal.valid ? cfg->cal.acc_offset[i] : 0));
-		s.v[3 + i] = sat16((int32_t)raw.v[3 + i] - (cfg->cal.valid ? cfg->cal.gyro_offset[i] : 0));
+		s.v[i] = sat16((int32_t)raw->v[i] - (cfg->cal.valid ? cfg->cal.acc_offset[i] : 0));
+		s.v[3 + i] = sat16((int32_t)raw->v[3 + i] - (cfg->cal.valid ? cfg->cal.gyro_offset[i] : 0));
 	}
 
 	const uint32_t n = s_sample_no;
@@ -379,25 +375,26 @@ static void count_i2c_error(esp_err_t err, const char *what)
 
 static void drain_fifo(const runtime_cfg_t *cfg)
 {
-	static uint8_t buf[FIFO_READ_MAX_FRAMES * MPU6050_FIFO_FRAME_BYTES];
-	uint16_t count = 0;
+	static imu_sample_t buf[IMU_SENSOR_READ_MAX_SAMPLES];
+	uint32_t count = 0;
+	bool overflow = false;
 
-	esp_err_t err = mpu6050_fifo_count(&count);
+	esp_err_t err = imu_sensor_fifo_status(&count, &overflow);
 	if (err != ESP_OK)
 	{
-		count_i2c_error(err, "FIFO count");
+		count_i2c_error(err, "FIFO status");
 		return;
 	}
 
-	if (count >= MPU6050_FIFO_SIZE_BYTES - MPU6050_FIFO_FRAME_BYTES)
+	if (overflow)
 	{
-		// The MPU overwrites old data when full, which breaks frame alignment.
-		ESP_LOGW(TAG, "FIFO overflow (%u bytes) - resetting%s", count, s_collecting ? ", capture in progress aborted" : "");
+		// Samples were lost (and the MPU6050 FIFO loses frame alignment).
+		ESP_LOGW(TAG, "FIFO overflow (%u samples) - resetting%s", (unsigned)count, s_collecting ? ", capture in progress aborted" : "");
 		s_collecting = false;
 		portENTER_CRITICAL(&s_lock);
 		s_stats.fifo_overflows++;
 		portEXIT_CRITICAL(&s_lock);
-		err = mpu6050_fifo_reset();
+		err = imu_sensor_fifo_reset();
 		if (err != ESP_OK)
 		{
 			count_i2c_error(err, "FIFO reset");
@@ -405,36 +402,37 @@ static void drain_fifo(const runtime_cfg_t *cfg)
 		return;
 	}
 
-	uint32_t frames_left = count / MPU6050_FIFO_FRAME_BYTES;
-	uint32_t frames_done = 0;
-	while (frames_left > 0)
+	uint32_t samples_left = count;
+	uint32_t samples_done = 0;
+	while (samples_left > 0)
 	{
-		const uint32_t n = (frames_left < FIFO_READ_MAX_FRAMES) ? frames_left : FIFO_READ_MAX_FRAMES;
-		err = mpu6050_fifo_read(buf, n * MPU6050_FIFO_FRAME_BYTES);
+		const uint32_t n = (samples_left < IMU_SENSOR_READ_MAX_SAMPLES) ? samples_left : IMU_SENSOR_READ_MAX_SAMPLES;
+		uint32_t got = 0;
+		err = imu_sensor_fifo_read(buf, n, &got);
 		if (err != ESP_OK)
 		{
 			// A partial read leaves the FIFO misaligned: start over cleanly.
 			count_i2c_error(err, "FIFO read");
 			s_collecting = false;
-			if (mpu6050_fifo_reset() != ESP_OK)
+			if (imu_sensor_fifo_reset() != ESP_OK)
 			{
 				count_i2c_error(err, "FIFO reset");
 			}
 			break;
 		}
 		const int64_t now_us = esp_timer_get_time();
-		frames_left -= n;
-		for (uint32_t k = 0; k < n; k++)
+		samples_left -= n;
+		for (uint32_t k = 0; k < got; k++)
 		{
-			// Frame k was sampled (frames after it still to be read) periods ago.
-			const uint32_t newer = (n - 1 - k) + frames_left;
-			process_frame(&buf[k * MPU6050_FIFO_FRAME_BYTES], now_us - (int64_t)newer * IMU_SAMPLE_PERIOD_US, cfg);
+			// Sample k was taken (samples after it still to be read) periods ago.
+			const uint32_t newer = (got - 1 - k) + samples_left;
+			process_sample(&buf[k], now_us - (int64_t)newer * IMU_SAMPLE_PERIOD_US, cfg);
 		}
-		frames_done += n;
+		samples_done += got;
 	}
 
 	portENTER_CRITICAL(&s_lock);
-	s_stats.samples += frames_done;
+	s_stats.samples += samples_done;
 	portEXIT_CRITICAL(&s_lock);
 }
 
@@ -528,15 +526,15 @@ esp_err_t imu_init(void)
 		return ESP_ERR_NO_MEM;
 	}
 
-	ESP_LOGI(TAG, "MPU6050 on I2C%d SDA=%d SCL=%d INT=%d addr=0x%02x @ %d Hz",
+	ESP_LOGI(TAG, "%s on I2C%d SDA=%d SCL=%d INT=%d addr=0x%02x @ %d Hz", IMU_SENSOR_NAME,
 			CONFIG_IMU_I2C_PORT, CONFIG_IMU_I2C_SDA_GPIO, CONFIG_IMU_I2C_SCL_GPIO, CONFIG_IMU_INT_GPIO,
 			CONFIG_IMU_I2C_ADDRESS, CONFIG_IMU_I2C_HZ);
 
-	ESP_RETURN_ON_ERROR(mpu6050_open(CONFIG_IMU_I2C_PORT, CONFIG_IMU_I2C_SDA_GPIO, CONFIG_IMU_I2C_SCL_GPIO,
-									 CONFIG_IMU_I2C_ADDRESS, CONFIG_IMU_I2C_HZ), TAG, "MPU6050 not found");
+	ESP_RETURN_ON_ERROR(imu_sensor_open(CONFIG_IMU_I2C_PORT, CONFIG_IMU_I2C_SDA_GPIO, CONFIG_IMU_I2C_SCL_GPIO,
+										CONFIG_IMU_I2C_ADDRESS, CONFIG_IMU_I2C_HZ), TAG, IMU_SENSOR_NAME " not found");
 
 	uint8_t who = 0;
-	ESP_RETURN_ON_ERROR(mpu6050_configure(&who), TAG, "MPU6050 configuration failed");
+	ESP_RETURN_ON_ERROR(imu_sensor_configure(&who), TAG, IMU_SENSOR_NAME " configuration failed");
 
 	portENTER_CRITICAL(&s_lock);
 	s_stats.present = true;
@@ -548,7 +546,7 @@ esp_err_t imu_init(void)
 		.pin_bit_mask = 1ULL << CONFIG_IMU_INT_GPIO,
 		.mode = GPIO_MODE_INPUT,
 		.pull_up_en = GPIO_PULLUP_DISABLE,
-		.pull_down_en = GPIO_PULLDOWN_ENABLE,	// MPU INT is push-pull active high
+		.pull_down_en = GPIO_PULLDOWN_ENABLE,	// INT is push-pull active high on both sensors
 		.intr_type = GPIO_INTR_POSEDGE,
 	};
 	ESP_RETURN_ON_ERROR(gpio_config(&io), TAG, "INT gpio_config");

@@ -1,4 +1,31 @@
-menu "SkateSense IMU (MPU6050)"
+menu "SkateSense IMU"
+
+    choice IMU_SENSOR
+        prompt "IMU sensor"
+        default IMU_SENSOR_MPU6050
+        help
+            Sensor on the I2C bus. Both are read the same way (200 Hz,
+            accel + gyro through the sensor FIFO, data-ready pulse on INT);
+            they differ in full-scale range, which is published in the
+            dataset export (acc_range_g, gyro_range_dps, scale factors).
+
+        config IMU_SENSOR_MPU6050
+            bool "InvenSense MPU6050 (+-16 g / +-2000 dps)"
+            help
+                GY-521 breakouts and ESP32-C3 boards with an on-board MPU6050.
+                The sensor the published dataset and model were recorded with.
+
+        config IMU_SENSOR_LSM6DSV32X
+            bool "ST LSM6DSV32X (+-32 g / +-4000 dps) - EXPERIMENTAL, untested"
+            help
+                Wider ranges: landings and fast flips saturate the MPU6050
+                (+-16 g / +-2000 dps) on some captures, the LSM6DSV32X has
+                headroom. The driver follows the datasheet (DS13511 rev 2) but
+                has NOT been run on hardware yet. Data from this sensor is not
+                interchangeable with MPU6050 data for training: record a new
+                dataset. Wiring: CS to VDDIO (I2C mode), SDO/SA0 to GND (0x6A)
+                or VDDIO (0x6B), INT1 to IMU_INT_GPIO.
+    endchoice
 
     comment "Classic ESP32 / WROVER: do NOT use GPIO6-11 (SPI flash) or GPIO16-17 (PSRAM)."
         depends on IDF_TARGET_ESP32
@@ -15,43 +42,45 @@ menu "SkateSense IMU (MPU6050)"
         default 0
 
     config IMU_I2C_SDA_GPIO
-        int "MPU6050 SDA GPIO"
+        int "IMU SDA GPIO"
         range 0 39
         default 2 if IDF_TARGET_ESP32C3
         default 26
         help
-            GPIO connected to the MPU6050 SDA pin. Classic ESP32: GPIO34-39
+            GPIO connected to the IMU SDA pin. Classic ESP32: GPIO34-39
             are input-only and cannot be used for SDA/SCL. ESP32-C3 board:
             GPIO2 (a strapping pin that must be high at reset - the SDA
             pull-up keeps it there).
 
     config IMU_I2C_SCL_GPIO
-        int "MPU6050 SCL GPIO"
+        int "IMU SCL GPIO"
         range 0 39
         default 3 if IDF_TARGET_ESP32C3
         default 27
         help
-            GPIO connected to the MPU6050 SCL pin. Classic ESP32: do not use GPIO12: it is
+            GPIO connected to the IMU SCL pin. Classic ESP32: do not use GPIO12: it is
             the flash-voltage strapping pin, and the breakout's pull-up would
             select 1.8 V at reset, so the WROVER (3.3 V flash) fails to boot.
 
     config IMU_INT_GPIO
-        int "MPU6050 INT (data-ready) GPIO"
+        int "IMU INT (data-ready) GPIO"
         range -1 39
         default 4 if IDF_TARGET_ESP32C3
         default 14
         help
-            GPIO connected to the MPU6050 INT pin (data-ready pulse, active
-            high). Classic ESP32: GPIO14 toggles briefly at boot, which is harmless here.
-            Set -1 if INT is not wired: the IMU task then drains the MPU
+            GPIO connected to the IMU INT pin (MPU6050 INT, LSM6DSV32X INT1;
+            data-ready pulse, active high). Classic ESP32: GPIO14 toggles briefly at boot, which is harmless here.
+            Set -1 if INT is not wired: the IMU task then drains the sensor
             FIFO on a timer (IMU_POLL_MS) instead, with no sample loss but
             higher latency for the live chart.
 
     config IMU_I2C_ADDRESS
-        hex "MPU6050 I2C address"
+        hex "IMU I2C address"
+        default 0x6A if IMU_SENSOR_LSM6DSV32X
         default 0x68
         help
-            0x68 with AD0 tied low (GY-521 default), 0x69 with AD0 high.
+            MPU6050: 0x68 with AD0 tied low (GY-521 default), 0x69 with AD0 high.
+            LSM6DSV32X: 0x6A with SDO/SA0 tied low, 0x6B with SDO/SA0 high.
 
     config IMU_I2C_HZ
         int "I2C SCL frequency (Hz)"
@@ -63,8 +92,9 @@ menu "SkateSense IMU (MPU6050)"
         default 50
         help
             Maximum time the IMU task waits for a data-ready interrupt
-            before draining the FIFO anyway. The MPU FIFO holds 85 samples
-            (425 ms at 200 Hz), so anything well below that is safe.
+            before draining the FIFO anyway. The MPU6050 FIFO holds 85 samples
+            (425 ms at 200 Hz), the LSM6DSV32X several times more, so anything
+            well below that is safe.
 
     config IMU_GYRO_THRESHOLD_DPS
         int "Default trigger threshold: |gyro| (dps)"

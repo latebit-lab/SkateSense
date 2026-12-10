@@ -64,8 +64,8 @@ extern "C" {
 #define REC_DATA_MAX		(4 * 500 * 12)		// max sample bytes per record (n x 6 int16)
 #define REC_TEST_HISTORY	30					// latest test results sent to the web app
 #define REC_TEST_LABELS_MAX	16					// = CLASSIFIER_MAX_LABELS
-#define REC_TEST_GATE_ACC_MAX_G		16.0f		// limits of the test gate (sensor range)
-#define REC_TEST_GATE_GYRO_MAX_DPS	2000.0f
+#define REC_TEST_GATE_ACC_MAX_G		((float)IMU_ACC_RANGE_G)	// limits of the test gate (sensor range)
+#define REC_TEST_GATE_GYRO_MAX_DPS	((float)IMU_GYRO_RANGE_DPS)
 
 /** The rider's natural stance (front foot), stored with every sample. */
 typedef enum {

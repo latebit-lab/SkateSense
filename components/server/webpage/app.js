@@ -181,6 +181,9 @@ function toast(msg, level = "info") {
 // Labels (dropdowns, quality buttons, editor)
 // ======================================================================
 
+// Sensor name from the firmware (older firmware without imu_model: MPU6050).
+const imuModel = () => (app.hello && app.hello.imu_model) || "MPU6050";
+
 function onHello(m) {
   app.hello = m;
   setLabels(m.labels);
@@ -530,7 +533,7 @@ function renderBanner() {
     return;
   }
   if (s.calibrating) { b.className = "banner idle"; t.textContent = "CALIBRATING"; sub.textContent = "Keep the board flat and still"; }
-  else if (!s.imu.ok) { b.className = "banner offline"; t.textContent = "NO IMU"; sub.textContent = "MPU6050 not found - check wiring (Settings > Device)"; }
+  else if (!s.imu.ok) { b.className = "banner offline"; t.textContent = "NO IMU"; sub.textContent = `${imuModel()} not found - check wiring (Settings > Device)`; }
   else if (s.state === "PENDING_LABEL") { b.className = "banner pending"; t.textContent = "CAPTURED"; sub.textContent = "Choose a label below"; }
   else if (s.state === "ARMED") { b.className = "banner armed"; t.textContent = "ARMED"; sub.textContent = `${pretty(s.trick)} - go!`; }
   else if (s.state === "TESTING") { b.className = "banner idle"; t.textContent = "MODEL TEST"; sub.textContent = "A model test is running (Test tab) - stop it to record"; }
@@ -926,7 +929,7 @@ function renderTestBanner() {
   }
   const exp = s.test && s.test.expected;
   if (s.calibrating) { b.className = "banner idle"; t.textContent = "CALIBRATING"; sub.textContent = "Keep the board flat and still"; }
-  else if (!s.imu.ok) { b.className = "banner offline"; t.textContent = "NO IMU"; sub.textContent = "MPU6050 not found - check wiring (Settings > Device)"; }
+  else if (!s.imu.ok) { b.className = "banner offline"; t.textContent = "NO IMU"; sub.textContent = `${imuModel()} not found - check wiring (Settings > Device)`; }
   else if (s.test && !s.test.model_ok) { b.className = "banner offline"; t.textContent = "NO MODEL"; sub.textContent = "The model does not match the capture format"; }
   else if (s.state === "TESTING") {
     b.className = "banner armed"; t.textContent = "TESTING";
@@ -1323,7 +1326,7 @@ function onInfo(i) {
     ["Free RAM", `${fmtBytes(i.heap_internal_free)} (min ${fmtBytes(i.heap_internal_min)}, block ${fmtBytes(i.heap_internal_largest)})`],
     ["Free PSRAM", `${fmtBytes(i.psram_free)} of ${fmtBytes(i.psram_total)}`],
     ["Storage", `${fmtBytes(i.fs_total - i.fs_used)} free of ${fmtBytes(i.fs_total)} (dataset ${fmtBytes(i.file_bytes)})`],
-    ["IMU", i.imu.present ? `MPU6050 0x${i.imu.who_am_i.slice(2)}, ${i.imu.pins}` : `not found (${i.imu.pins})`],
+    ["IMU", i.imu.present ? `${i.imu.model || imuModel()} 0x${i.imu.who_am_i.slice(2)}, ${i.imu.pins}` : `${i.imu.model || imuModel()} not found (${i.imu.pins})`],
     ["IMU stats", `${i.imu.samples} samples, ${i.imu.captures} captures, ${i.imu.triggers_ignored} ignored triggers, ` +
                   `${i.imu.fifo_overflows} FIFO overflows, ${i.imu.i2c_errors} I2C errors, ${i.imu.capture_drops} dropped`],
     ["Calibration", i.calib.valid ? `mount ${i.calib.mount}, acc off ${i.calib.acc_off.join("/")}, gyro off ${i.calib.gyro_off.join("/")} LSB` : "not calibrated"],

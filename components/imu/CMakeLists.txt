@@ -1,5 +1,5 @@
 idf_component_register(
-    SRCS "imu.c" "mpu6050.c"
+    SRCS "imu.c" "mpu6050.c" "lsm6dsv32x.c"
     INCLUDE_DIRS "include"
     REQUIRES freertos esp_common
     PRIV_REQUIRES
